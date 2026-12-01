@@ -249,14 +249,17 @@ def _is_personal_data_search_without_web_target(text: str) -> bool:
         r"\b(?:memory|memories|remembered|recall|brain|prior\s+chats?|"
         r"previous\s+chats?|past\s+conversations?|previous\s+conversations?|"
         r"chat\s+history|sessions?|notes?|todos?|tasks?|skills?|documents?|docs?|"
-        r"calendar|events?|meetings?|appointments?|schedule|emails?|inbox|contacts?)\b",
+        r"calendar|events?|meetings?|appointments?|schedule|emails?|inbox|contacts?|"
+        # French personal-store nouns
+        r"courriels?|co?urriel|t[a\u00e2]ches?|fichiers?|calendrier|"
+        r"r[e\u00e9]unions?|rendez[- ]vous|agenda|bo[i\u00ee]te\s+(?:de\s+)?r[e\u00e9]ception)\b",
         text,
         re.IGNORECASE,
     ):
         return False
     return not re.search(
         r"\b(?:web|internet|online|google|news|weather|website|url|"
-        r"browse|browser)\b",
+        r"browse|browser|en\s+ligne|nouvelles|m[e\u00e9]t[e\u00e9]o)\b",
         text,
         re.IGNORECASE,
     )
@@ -2628,13 +2631,15 @@ def setup_chat_routes(
             _explicit_url_target = _contains_explicit_url_target(_msg_l)
             _explicit_personal_store_intent = _is_personal_data_search_without_web_target(_msg_l)
             _explicit_web_target = bool(re.search(
-                r"\b(?:web|internet|online|google|news|weather|website|url|browse|browser)\b",
+                r"\b(?:web|internet|online|google|news|weather|website|url|browse|browser|"
+                r"en\s+ligne|nouvelles|m[e\u00e9]t[e\u00e9]o|sur\s+(?:le\s+)?(?:web|internet))\b",
                 _msg_l,
             )) or _explicit_url_target
             _explicit_web_intent = (
                 _explicit_url_target
                 or bool(re.search(
-                r"\b(search|look\s+(?:(?:this|that|it|them|these|those)\s*)?up|lookup|find\s*out|google|browse|web|online|latest|current|today|news|weather|forecast|rate|exchange\s+rate)\b",
+                r"\b(search|look\s+(?:(?:this|that|it|them|these|those)\s*)?up|lookup|find\s*out|google|browse|web|online|latest|current|today|news|weather|forecast|rate|exchange\s+rate|"
+                r"recherche[rz]?|cherche[rz]?|derni[e\u00e8]re\s+version)\b",
                 _msg_l,
                 ))
                 or requires_external_web_verification(message)
@@ -3521,7 +3526,18 @@ def setup_chat_routes(
         ):
             _search_enabled = True
             allow_web_search = "true"
-        if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
+        # Whether the request itself carries web intent.  The toggle is a
+        # restriction only: when off it blocks web tools; when on it permits
+        # them, but only when the request also has intent.  This prevents the
+        # model from receiving web tools on turns that request authority would
+        # not admit, closing the offer/admission gap.
+        _has_web_intent = bool(
+            _explicit_web_intent or _explicit_browser_intent
+            or _external_discovery_intent or _contextual_web_link_followup
+            or _contextual_web_turn_followup or _clean_v3_web_intent
+            or _exact_url_fetch_intent or _corrected_browser_target
+        )
+        if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled or not _has_web_intent:
             disabled_tools.update(WEB_TOOL_NAMES)
             if not _explicit_browser_intent:
                 disabled_tools.add("youtube_tool")
@@ -3562,11 +3578,11 @@ def setup_chat_routes(
                 disabled_tools.update({
                     "bash", "python", "read_file", "write_file", "edit_file",
                 })
-            if _search_enabled:
+            if _search_enabled and _has_web_intent:
                 disabled_tools.difference_update(WEB_TOOL_NAMES)
             else:
                 disabled_tools.update(WEB_TOOL_NAMES)
-        elif _search_enabled:
+        elif _search_enabled and _has_web_intent:
             disabled_tools.difference_update(WEB_TOOL_NAMES)
 
         # Nobody/incognito mode: deny tools that would expose the user's
@@ -4783,7 +4799,7 @@ def setup_chat_routes(
                     )
 
                     _forced_tools = None
-                    if _search_enabled:
+                    if _search_enabled and _has_web_intent:
                         _forced_tools = set(WEB_TOOL_NAMES)
                         if _explicit_browser_intent:
                             _forced_tools |= set(_BROWSER_MCP_TOOLS) | {"private_browser"}
