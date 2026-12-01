@@ -112,9 +112,14 @@ _FAMILY_WORDS = {
     "skills": r"\bskills?\b",
     "memory": r"\b(?:memory|memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b",
     "documents": r"\b(?:documents?|documets?|docs?|editor)\b",
-    "email": r"\b(?:emails?|inbox|mailbox|mail|spam)\b",
-    "search_browser": r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b|https?://|\b\w+\.(?:com|org|net|io)\b",
-    "shell_files": r"\b(?:files?|folders?|directory|shell|terminal|workspace|repo|repository|python|hostname|b?ssh|bash)\b",
+    "email": r"\b(?:emails?|inbox|mailbox|mail|spam|courriels?|co?urriel)\b",
+    "search_browser": (
+        r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b"
+        r"|https?://|\b\w+\.(?:com|org|net|io)\b"
+        # French web-intent terms
+        r"|\b(?:recherche\s+(?:sur\s+(?:le\s+)?)?(?:web|internet|en\s+ligne)|sur\s+(?:le\s+)?(?:web|internet)|en\s+ligne|nouvelles|m[e\u00e9]t[e\u00e9]o)\b"
+    ),
+    "shell_files": r"\b(?:files?|folders?|directory|shell|terminal|workspace|repo|repository|python|hostname|b?ssh|bash|fichiers?)\b",
     "cookbook_admin": r"\b(?:cookbo{1,2}k|endpoints?|models?|servers?|settings|integrations?)\b",
     "research": r"\bresearch\b",
     "contacts": r"\bcontacts?\b",
@@ -130,7 +135,7 @@ _FUZZY_FAMILY_TERMS = {
     "memory": ("memory", "memories", "remember", "forget"),
     "documents": ("document", "documents", "editor"),
     "email": ("email", "emails", "inbox", "mailbox"),
-    "search_browser": ("search", "browser", "website", "youtube"),
+    "search_browser": ("search", "browser", "website", "youtube", "recherche", "m\u00e9t\u00e9o", "nouvelles"),
     "shell_files": ("file", "files", "folder", "directory", "shell", "terminal", "workspace", "python", "bash"),
     "cookbook_admin": ("cookbook", "endpoint", "settings", "download"),
 }
@@ -371,7 +376,12 @@ _PERSONAL_STORE_LOOKUP = re.compile(
     r"(?:\b(?:my|our)\b|\bdo\s+(?:i|we)\s+have\b|\b(?:is|are)\s+saved\b)|"
     r"^\s*(?:does?|is|are)\s+any\s+"
     r"(?:notes?|documents?|docs?|memories|tasks?|skills?|emails?|events?)\b"
-    r"[\s\S]{0,180}\b(?:mention|contain|match|have|include)\b",
+    r"[\s\S]{0,180}\b(?:mention|contain|match|have|include)\b|"
+    # French personal-store lookups: "cherche dans mes courriels/notes/fichiers"
+    r"^\s*(?:cherche[rz]?|recherche[rz]?|trouv(?:e[rz]?|er)|regarde[rz]?)\s+"
+    r"(?:dans\s+)?(?:mes|mon|ma|nos|notre)\s+"
+    r"(?:courriels?|co?urriel|notes?|fichiers?|t[a\u00e2]ches?|calendrier|"
+    r"r[e\u00e9]unions?|rendez[- ]vous)\b",
     re.I,
 )
 # Treat "schedule" as a calendar noun only when the wording makes that
@@ -4324,6 +4334,7 @@ def _clause_capabilities(text: str) -> set[str]:
     words = {f for f, pattern in _FAMILY_WORDS.items() if re.search(pattern, text, re.I)}
     personal_stores = words & {
         "calendar", "notes", "tasks", "skills", "memory", "documents", "email",
+        "shell_files",
     }
     if personal_lookup and len(personal_stores) == 1:
         # A named personal store outranks typo heuristics over incidental
@@ -4645,10 +4656,13 @@ def recently_read_gallery(history: Iterable, *, user_turns: int = 4) -> bool:
 _PERSONAL_STORE_NOUNS = (
     r"(?:e?mails?|inbox|mailbox|calendar|calender|events?|appointments?|"
     r"meetings?|agenda|notes?|checklists?|tasks?|todos?|documents?|docs?|"
-    r"memor(?:y|ies)|contacts?|skills?|sessions?|chats?|conversations?)"
+    r"memor(?:y|ies)|contacts?|skills?|sessions?|chats?|conversations?|"
+    # French personal-store nouns
+    r"courriels?|co?urriel|fichiers?|t[a\u00e2]ches?|calendrier|"
+    r"r[e\u00e9]unions?|rendez[- ]vous)"
 )
 _PERSONAL_STORE_SUBJECT = re.compile(
-    rf"\b(?:my|our)\b(?:\s+\w+){{0,2}}\s+{_PERSONAL_STORE_NOUNS}\b|"
+    rf"\b(?:my|our|mes|mon|ma|nos|notre)\b(?:\s+\w+){{0,2}}\s+{_PERSONAL_STORE_NOUNS}\b|"
     rf"\b(?:inbox|mailbox)\b|"
     r"\b(?:the|this|that)\s+(?:(?:latest|last|newest|recent)\s+)?"
     r"email\s+(?:from|about|regarding|sent|received)\b",
@@ -4657,17 +4671,22 @@ _PERSONAL_STORE_SUBJECT = re.compile(
 
 
 _PERSONAL_STORE_FAMILY = (
-    (("email", "emails", "mail", "mails", "inbox", "mailbox"), "email"),
+    (("email", "emails", "mail", "mails", "inbox", "mailbox",
+      "courriel", "courriels", "courriel", "curriel"), "email"),
     (("calendar", "calender", "event", "events", "appointment", "appointments",
-      "meeting", "meetings", "agenda"), "calendar"),
+      "meeting", "meetings", "agenda", "calendrier",
+      "r\u00e9union", "r\u00e9unions", "reunion", "reunions",
+      "rendez-vous", "rendez vous"), "calendar"),
     (("note", "notes", "checklist", "checklists"), "notes"),
-    (("task", "tasks", "todo", "todos"), "tasks"),
+    (("task", "tasks", "todo", "todos",
+      "t\u00e2che", "t\u00e2ches", "tache", "taches"), "tasks"),
     (("document", "documents", "doc", "docs"), "documents"),
     (("memory", "memories"), "memory"),
     (("contact", "contacts"), "contacts"),
     (("skill", "skills"), "skills"),
     (("session", "sessions", "chat", "chats", "conversation", "conversations"),
      "sessions"),
+    (("fichier", "fichiers"), "shell_files"),
 )
 
 
@@ -4704,7 +4723,7 @@ def broad_web_briefing_request(message: str) -> bool:
         re.I,
     ):
         return True
-    if re.search(r"\b(?:news|neews|nees|headlines?|top\s+stories|news\s+roundup)\b", text, re.I):
+    if re.search(r"\b(?:news|neews|nees|headlines?|top\s+stories|news\s+roundup|nouvelles|actualit[e\u00e9]s?|derni[e\u00e8]res\s+nouvelles)\b", text, re.I):
         return True
     if re.search(r"\b(?:research|investigate|deep[ -]?dive)\b", text, re.I):
         return True
@@ -4912,6 +4931,33 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
     ):
         # Explicitly asking Odysseus to look online is sufficient web intent,
         # including referential follow-ups such as "Can you look online?".
+        return frozenset({"search_browser"})
+    # -- French explicit web search / online patterns --
+    if (
+        re.search(r"\b(?:en\s+ligne|sur\s+(?:le\s+)?(?:web|internet))\b", text, re.I)
+        and re.search(
+            r"\b(?:cherche[rz]?|recherche[rz]?|trouv(?:e[rz]?|er)|v[e\u00e9]rifi(?:e[rz]?|er)|"
+            r"regarde[rz]?|obtenir|t[e\u00e9]l[e\u00e9]charge[rz]?)\b",
+            text,
+            re.I,
+        )
+    ):
+        return frozenset({"search_browser"})
+    if (
+        re.search(r"\b(?:derni[e\u00e8]re\s+version|version\s+(?:la\s+plus\s+)?r[e\u00e9]cente)\b", text, re.I)
+        and not names_personal_store(text)
+    ):
+        return frozenset({"search_browser"})
+    if (
+        re.search(r"\b(?:m[e\u00e9]t[e\u00e9]o|quel\s+temps\s+fait[- ]il|pr[e\u00e9]visions?\s+m[e\u00e9]t[e\u00e9]o)\b", text, re.I)
+        and not names_personal_store(text)
+    ):
+        return frozenset({"search_browser"})
+    if re.search(
+        r"\b(?:fais\s+une\s+recherche|recherche\s+(?:sur\s+(?:le\s+)?)?(?:web|internet|en\s+ligne))\b",
+        text,
+        re.I,
+    ):
         return frozenset({"search_browser"})
     if (
         len(concrete_urls) >= 2

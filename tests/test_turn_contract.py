@@ -4413,3 +4413,49 @@ def test_chinese_video_to_image_artifact_keeps_media_and_workspace_tools():
         "请完整浏览 /workspace/input/video.mp4，为每款零食截图并拼成清单图，"
         "输出到 /workspace/snack_checklist.jpg，交付前打开成品图检查。"
     ) == {"media_inspection", "shell_files"}
+
+
+# ---------------------------------------------------------------------------
+# French web intent and personal-store routing (issue #4)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("message", [
+    "cherche une recette de pizza sur internet",
+    "trouve-moi une recette de pizza sur internet",
+    "fais une recherche sur le web pour une recette",
+    "recherche en ligne le prix du cuivre",
+    "quel temps fait-il a Montreal",
+    "quelles sont les nouvelles aujourd'hui",
+    "quelle est la derniere version d'Ollama",
+])
+def test_french_web_intent_gets_search_browser(message):
+    result = requested_capabilities(message)
+    assert "search_browser" in result, f"{message!r}: expected search_browser, got {result}"
+
+
+@pytest.mark.parametrize("message", [
+    "cherche dans mes courriels le recu de Amazon",
+    "cherche dans mes notes la recette",
+    "cherche dans mes fichiers le rapport",
+])
+def test_french_personal_store_does_not_get_search_browser(message):
+    result = requested_capabilities(message)
+    assert "search_browser" not in result, f"{message!r}: should NOT have search_browser, got {result}"
+
+
+@pytest.mark.parametrize("message", [
+    "can you prepare a pizza",
+    "find me a simple pizza recipe",
+])
+def test_ambiguous_english_no_web_intent(message):
+    result = requested_capabilities(message)
+    assert "search_browser" not in result, f"{message!r}: should NOT have search_browser, got {result}"
+
+
+@pytest.mark.parametrize("message", [
+    "search the web for a pizza recipe",
+    "what is the weather in Montreal",
+])
+def test_english_web_intent_baseline(message):
+    result = requested_capabilities(message)
+    assert "search_browser" in result, f"{message!r}: expected search_browser, got {result}"
