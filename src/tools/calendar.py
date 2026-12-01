@@ -838,9 +838,169 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
                 await _push_caldav_event_after_commit(owner, base_uid, "delete")
             return {"response": f"Deleted event {uid}", "exit_code": 0}
 
+        elif action == "list_tasks":
+            from core.database import CalendarTask
+            from routes.calendar_routes import _task_to_dict
+            q = db.query(CalendarTask).join(CalendarCal)
+            if owner is not None:
+                q = q.filter(CalendarCal.owner == owner)
+            task_status_filter = args.get("status", "open")
+            if task_status_filter == "open":
+                q = q.filter(CalendarTask.status.in_(["needs-action", "in-process"]))
+            elif task_status_filter == "completed":
+                q = q.filter(CalendarTask.status == "completed")
+            tasks = q.order_by(CalendarTask.due.asc().nullslast()).all()
+            if not tasks:
+                return {"response": "No tasks found.", "tasks": [], "exit_code": 0}
+            lines = [f"Found {len(tasks)} task(s):"]
+            for t in tasks:
+                check = "[x]" if t.status == "completed" else "[ ]"
+                due_str = f" Due: {t.due.date().isoformat()}" if t.due else ""
+                pct = f" {t.percent_complete}%" if t.percent_complete and t.percent_complete < 100 else ""
+                lines.append(f"- {check} {t.summary}{due_str}{pct} (uid: {t.uid[:8]})")
+            return {"response": "\n".join(lines), "tasks": [_task_to_dict(t) for t in tasks], "exit_code": 0}
+
+        elif action == "create_task":
+            from core.database import CalendarTask
+            from routes.calendar_routes import (
+                _push_caldav_task_after_commit,
+                _task_to_dict,
+            )
+            summary = args.get("summary")
+            if not summary:
+                return {"error": "summary is required for create_task", "exit_code": 1}
+            cal_href = args.get("calendar_href") or args.get("calendar")
+            cal = None
+            if cal_href:
+                cal = (_calendar_query().filter(CalendarCal.id == cal_href).first()
+                       or _calendar_query().filter(CalendarCal.name.ilike(cal_href)).first()
+                       or _calendar_query().filter(CalendarCal.id.like(f"{cal_href}%")).first())
+            if not cal:
+                cal = _ensure_default_calendar(db, owner)
+            import uuid as _uuid
+            uid = str(_uuid.uuid4())
+            due_dt = None
+            is_utc = False
+            all_day = False
+            due_raw = args.get("due")
+            if due_raw:
+                from routes.calendar_routes import _parse_dt_pair
+                due_dt, is_utc = _parse_dt_pair(parse_due_for_user(due_raw))
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(due_raw).strip()):
+                    all_day = True
+            task = CalendarTask(
+                uid=uid,
+                calendar_id=cal.id,
+                summary=summary,
+                description=args.get("description", ""),
+                due=due_dt,
+                all_day=all_day,
+                is_utc=is_utc and not all_day,
+                status="needs-action",
+                priority=int(args.get("priority", 0) or 0),
+                categories=args.get("categories", ""),
+                caldav_sync_pending="create" if cal.source == "caldav" else None,
+            )
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+            if cal.source == "caldav":
+                await _push_caldav_task_after_commit(owner, uid, "create")
+            return {"response": f"Created task: {summary} (uid: {uid[:8]})", "task": _task_to_dict(task), "exit_code": 0}
+
+        elif action == "update_task":
+            from core.database import CalendarTask
+            from routes.calendar_routes import (
+                _push_caldav_task_after_commit,
+                _task_to_dict,
+            )
+            uid = args.get("uid")
+            if not uid:
+                return {"error": "uid is required for update_task", "exit_code": 1}
+            task = db.query(CalendarTask).join(CalendarCal).filter(
+                CalendarTask.uid == uid,
+                CalendarCal.owner == owner if owner else True,
+            ).first()
+            if not task:
+                return {"error": f"Task {uid} not found", "exit_code": 1}
+            if args.get("summary") is not None:
+                task.summary = args["summary"]
+            if args.get("description") is not None:
+                task.description = args["description"]
+            if args.get("due") is not None:
+                from routes.calendar_routes import _parse_dt_pair
+                task.due, _utc = _parse_dt_pair(parse_due_for_user(args["due"]))
+                if _utc:
+                    task.is_utc = True
+            if args.get("status") is not None:
+                task.status = args["status"].lower()
+            if args.get("priority") is not None:
+                task.priority = int(args["priority"])
+            if args.get("percent_complete") is not None:
+                task.percent_complete = int(args["percent_complete"])
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                task.caldav_sync_pending = "update"
+            db.commit()
+            if is_caldav:
+                base_uid = task.uid
+                await _push_caldav_task_after_commit(owner, base_uid, "update")
+            return {"response": f"Updated task {uid[:8]}", "task": _task_to_dict(task), "exit_code": 0}
+
+        elif action == "complete_task":
+            from core.database import CalendarTask
+            from routes.calendar_routes import (
+                _push_caldav_task_after_commit,
+                _task_to_dict,
+            )
+            uid = args.get("uid")
+            if not uid:
+                return {"error": "uid is required for complete_task", "exit_code": 1}
+            task = db.query(CalendarTask).join(CalendarCal).filter(
+                CalendarTask.uid == uid,
+                CalendarCal.owner == owner if owner else True,
+            ).first()
+            if not task:
+                return {"error": f"Task {uid} not found", "exit_code": 1}
+            task.status = "completed"
+            task.completed_at = datetime.utcnow()
+            task.percent_complete = 100
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                task.caldav_sync_pending = "update"
+            db.commit()
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "update")
+            return {"response": f"Completed task: {task.summary}", "task": _task_to_dict(task), "exit_code": 0}
+
+        elif action == "delete_task":
+            from core.database import CalendarTask
+            from routes.calendar_routes import (
+                _push_caldav_task_after_commit,
+                _record_caldav_delete_task_tombstone,
+                _task_to_dict,
+            )
+            uid = args.get("uid")
+            if not uid:
+                return {"error": "uid is required for delete_task", "exit_code": 1}
+            task = db.query(CalendarTask).join(CalendarCal).filter(
+                CalendarTask.uid == uid,
+                CalendarCal.owner == owner if owner else True,
+            ).first()
+            if not task:
+                return {"error": f"Task {uid} not found", "exit_code": 1}
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                _record_caldav_delete_task_tombstone(db, task, owner)
+            db.delete(task)
+            db.commit()
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "delete")
+            return {"response": f"Deleted task {uid[:8]}", "exit_code": 0}
+
         else:
             return {
-                "error": f"Unknown action: {action}. Use list_events, create_event, update_event, delete_event, list_calendars",
+                "error": f"Unknown action: {action}. Use list_events, create_event, update_event, delete_event, list_calendars, list_tasks, create_task, update_task, complete_task, delete_task",
                 "exit_code": 1,
             }
 
