@@ -2539,6 +2539,7 @@ class CalendarCal(TimestampMixin, Base):
     caldav_base_url = Column(String, nullable=True)
 
     events = relationship("CalendarEvent", back_populates="calendar", cascade="all, delete-orphan")
+    tasks = relationship("CalendarTask", back_populates="calendar", cascade="all, delete-orphan")
 
 
 class CalendarEvent(TimestampMixin, Base):
@@ -2600,6 +2601,47 @@ class EmailCalendarInvitation(TimestampMixin, Base):
 class CalendarDeletedEvent(TimestampMixin, Base):
     """Hidden CalDAV delete tombstone retained until remote delete succeeds."""
     __tablename__ = "caldav_deleted_events"
+
+    uid = Column(String, primary_key=True, index=True)
+    owner = Column(String, nullable=True, index=True)
+    calendar_id = Column(String, nullable=True, index=True)
+    remote_href = Column(String, nullable=True)
+    remote_etag = Column(String, nullable=True)
+    caldav_base_url = Column(String, nullable=True)
+    summary = Column(String, nullable=True)
+    last_error = Column(Text, nullable=True)
+
+
+class CalendarTask(TimestampMixin, Base):
+    """A calendar task (VTODO)."""
+    __tablename__ = "calendar_tasks"
+
+    uid         = Column(String, primary_key=True, index=True)
+    calendar_id = Column(String, ForeignKey("calendars.id"), nullable=False, index=True)
+    summary     = Column(String, nullable=False, default="")
+    description = Column(Text, default="")
+    dtstart     = Column(DateTime, nullable=True)
+    due         = Column(DateTime, nullable=True, index=True)
+    completed_at = Column(DateTime, nullable=True)
+    status      = Column(String, default="needs-action")  # needs-action|in-process|completed|cancelled
+    percent_complete = Column(Integer, nullable=True)
+    priority    = Column(Integer, default=0)  # 0=undefined, 1=highest, 9=lowest (RFC 5545)
+    categories  = Column(Text, default="")
+    related_to  = Column(String, nullable=True)
+    all_day     = Column(Boolean, default=False)
+    is_utc      = Column(Boolean, default=False)
+    tzid        = Column(String, nullable=True)
+    origin      = Column(String, nullable=True, index=True)
+    remote_href = Column(String, nullable=True)
+    remote_etag = Column(String, nullable=True)
+    caldav_sync_pending = Column(String, nullable=True)
+
+    calendar = relationship("CalendarCal", back_populates="tasks")
+
+
+class CalendarDeletedTask(TimestampMixin, Base):
+    """Hidden CalDAV delete tombstone for tasks retained until remote delete succeeds."""
+    __tablename__ = "caldav_deleted_tasks"
 
     uid = Column(String, primary_key=True, index=True)
     owner = Column(String, nullable=True, index=True)
@@ -2877,6 +2919,7 @@ def init_db():
     _migrate_add_caldav_sync_columns()
     _migrate_add_calendar_recurrence_exdates()
     _migrate_add_calendar_tzid()
+    _migrate_create_calendar_tasks_table()
     _migrate_add_note_gallery_id()
     _migrate_chat_messages_fts()
     _migrate_encrypt_email_passwords()
@@ -3242,6 +3285,65 @@ def _migrate_add_calendar_account_id():
             conn.close()
         except Exception:
             pass
+
+
+def _migrate_create_calendar_tasks_table():
+    """Create calendar_tasks and caldav_deleted_tasks tables for VTODO sync."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        conn.execute("""CREATE TABLE IF NOT EXISTS calendar_tasks (
+            uid TEXT PRIMARY KEY,
+            calendar_id TEXT NOT NULL REFERENCES calendars(id),
+            summary TEXT NOT NULL DEFAULT '',
+            description TEXT DEFAULT '',
+            dtstart DATETIME,
+            due DATETIME,
+            completed_at DATETIME,
+            status TEXT DEFAULT 'needs-action',
+            percent_complete INTEGER,
+            priority INTEGER DEFAULT 0,
+            categories TEXT DEFAULT '',
+            related_to TEXT,
+            all_day BOOLEAN DEFAULT 0,
+            is_utc BOOLEAN DEFAULT 0,
+            tzid TEXT,
+            origin TEXT,
+            remote_href TEXT,
+            remote_etag TEXT,
+            caldav_sync_pending TEXT,
+            created_at DATETIME,
+            updated_at DATETIME
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_calendar_tasks_uid ON calendar_tasks(uid)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_calendar_tasks_calendar_id ON calendar_tasks(calendar_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_calendar_tasks_due ON calendar_tasks(due)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_calendar_tasks_origin ON calendar_tasks(origin)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS caldav_deleted_tasks (
+            uid TEXT PRIMARY KEY,
+            owner TEXT,
+            calendar_id TEXT,
+            remote_href TEXT,
+            remote_etag TEXT,
+            caldav_base_url TEXT,
+            summary TEXT,
+            last_error TEXT,
+            created_at DATETIME,
+            updated_at DATETIME
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_caldav_deleted_tasks_uid ON caldav_deleted_tasks(uid)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_caldav_deleted_tasks_owner ON caldav_deleted_tasks(owner)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_caldav_deleted_tasks_calendar_id ON caldav_deleted_tasks(calendar_id)")
+        conn.commit()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"Calendar tasks migration failed: {e}")
+    finally:
+        if conn:
+            conn.close()
 
 
 def _migrate_add_caldav_sync_columns():

@@ -182,6 +182,15 @@ def _find_existing_event(db, pending, uid_val, calendar_id):
     ).first()
 
 
+def _find_existing_task(db, pending_tasks, uid_val, calendar_id):
+    """Find the task to update for THIS calendar (mirrors _find_existing_event)."""
+    from core.database import CalendarTask
+    return pending_tasks.get(uid_val) or db.query(CalendarTask).filter(
+        CalendarTask.uid == uid_val,
+        CalendarTask.calendar_id == calendar_id,
+    ).first()
+
+
 def _google_caldav_events_url(url: str) -> str | None:
     """Map a Google CalDAV *principal* URL to its event-collection URL.
 
@@ -277,7 +286,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
     from core.database import CalendarCal, CalendarEvent, SessionLocal
     from routes.calendar_routes import _ensure_positive_duration, _source_tzid
 
-    result = {"calendars": 0, "events": 0, "deleted": 0, "errors": []}
+    result = {"calendars": 0, "events": 0, "deleted": 0, "tasks": 0, "deleted_tasks": 0, "errors": []}
 
     client = _build_dav_client(url, username, password)
     try:
@@ -483,6 +492,154 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             db.delete(ev)
                         result["deleted"] += len(stale)
                         db.commit()
+
+                    # ── VTODO pull ──
+                    from core.database import CalendarTask
+                    seen_task_uids = set()
+                    pending_tasks: dict = {}
+                    task_parse_failed = False
+                    try:
+                        task_objs = remote_cal.search(todo=True, expand=False)
+                    except Exception as e:
+                        logger.info("VTODO search failed for %s: %s", display_name, e)
+                        task_objs = []
+
+                    for obj in task_objs:
+                        try:
+                            ical = iCal.from_ical(obj.data)
+                        except Exception as e:
+                            result["errors"].append(f"{display_name}: VTODO parse failed ({e})")
+                            task_parse_failed = True
+                            continue
+
+                        for comp in ical.walk():
+                            if comp.name != "VTODO":
+                                continue
+                            uid_val = str(comp.get("uid", "")) or str(uuid.uuid4())
+                            seen_task_uids.add(uid_val)
+
+                            summary = str(comp.get("summary", ""))
+                            description = str(comp.get("description", ""))
+                            task_status = str(comp.get("status", "needs-action") or "needs-action").lower()
+                            if task_status == "needs_action":
+                                task_status = "needs-action"
+
+                            due_p = comp.get("due")
+                            due_dt = None
+                            task_all_day = False
+                            if due_p:
+                                due_dt, task_all_day = _to_utc_naive(due_p.dt)
+
+                            dtstart_p = comp.get("dtstart")
+                            start_dt = None
+                            if dtstart_p:
+                                start_dt, start_all_day = _to_utc_naive(dtstart_p.dt)
+                                task_all_day = task_all_day or start_all_day
+
+                            completed_raw = comp.get("completed")
+                            completed_dt = None
+                            if completed_raw:
+                                completed_dt, _ = _to_utc_naive(completed_raw.dt)
+
+                            percent = comp.get("percent-complete")
+                            if percent is not None:
+                                try:
+                                    percent = int(percent)
+                                except (ValueError, TypeError):
+                                    percent = None
+
+                            priority = comp.get("priority")
+                            if priority is not None:
+                                try:
+                                    priority = int(priority)
+                                except (ValueError, TypeError):
+                                    priority = 0
+                            else:
+                                priority = 0
+
+                            categories_raw = comp.get("categories")
+                            categories = ""
+                            if categories_raw:
+                                if hasattr(categories_raw, "to_ical"):
+                                    cats = categories_raw.to_ical()
+                                    categories = cats.decode("utf-8") if isinstance(cats, bytes) else str(cats)
+                                else:
+                                    categories = str(categories_raw)
+
+                            related = str(comp.get("related-to", "") or "")
+
+                            row_is_utc = (
+                                not task_all_day
+                                and due_p is not None
+                                and isinstance(due_p.dt, datetime)
+                                and due_p.dt.tzinfo is not None
+                            )
+                            tzid = None
+                            if not task_all_day and due_p and isinstance(due_p.dt, datetime):
+                                tzid = _source_tzid(due_p.dt)
+
+                            existing = _find_existing_task(db, pending_tasks, uid_val, local_cal.id)
+                            if existing:
+                                if existing.caldav_sync_pending in {"create", "update"}:
+                                    result["tasks"] += 1
+                                    continue
+                                existing.calendar_id = local_cal.id
+                                existing.summary = summary
+                                existing.description = description
+                                existing.dtstart = start_dt
+                                existing.due = due_dt
+                                existing.completed_at = completed_dt
+                                existing.status = task_status
+                                existing.percent_complete = percent
+                                existing.priority = priority
+                                existing.categories = categories
+                                existing.related_to = related
+                                existing.all_day = task_all_day
+                                existing.is_utc = row_is_utc
+                                existing.tzid = tzid
+                                existing.origin = "caldav"
+                                existing.remote_href = str(getattr(obj, "url", "") or "") or None
+                                existing.remote_etag = _event_etag(obj) or None
+                                existing.caldav_sync_pending = None
+                            else:
+                                new_task = CalendarTask(
+                                    uid=uid_val,
+                                    calendar_id=local_cal.id,
+                                    summary=summary,
+                                    description=description,
+                                    dtstart=start_dt,
+                                    due=due_dt,
+                                    completed_at=completed_dt,
+                                    status=task_status,
+                                    percent_complete=percent,
+                                    priority=priority,
+                                    categories=categories,
+                                    related_to=related,
+                                    all_day=task_all_day,
+                                    is_utc=row_is_utc,
+                                    tzid=tzid,
+                                    origin="caldav",
+                                    remote_href=str(getattr(obj, "url", "") or "") or None,
+                                    remote_etag=_event_etag(obj) or None,
+                                )
+                                db.add(new_task)
+                                pending_tasks[uid_val] = new_task
+                            result["tasks"] += 1
+                    db.commit()
+
+                    # Prune stale CalDAV tasks
+                    if not task_parse_failed:
+                        stale_tasks = db.query(CalendarTask).filter(
+                            CalendarTask.calendar_id == local_cal.id,
+                            CalendarTask.origin == "caldav",
+                            CalendarTask.remote_href.isnot(None),
+                            CalendarTask.caldav_sync_pending.is_(None),
+                            ~CalendarTask.uid.in_(seen_task_uids) if seen_task_uids else CalendarTask.uid.isnot(None),
+                        ).all()
+                        for t in stale_tasks:
+                            db.delete(t)
+                        result["deleted_tasks"] += len(stale_tasks)
+                        db.commit()
                 except Exception as e:
                     logger.exception("CalDAV sync failed for one calendar")
                     result["errors"].append(str(e)[:200])
@@ -582,6 +739,96 @@ def _pending_writeback_uids(owner: str) -> tuple[list[str], list[str]]:
         db.close()
 
 
+def _task_payload(task) -> dict:
+    return {
+        "uid": task.uid,
+        "summary": task.summary,
+        "description": task.description,
+        "dtstart": task.dtstart,
+        "due": task.due,
+        "completed_at": task.completed_at,
+        "status": task.status,
+        "percent_complete": task.percent_complete,
+        "priority": task.priority,
+        "categories": task.categories or "",
+        "related_to": task.related_to or "",
+        "all_day": task.all_day,
+        "is_utc": task.is_utc,
+    }
+
+
+def _load_task_for_writeback(owner: str, uid: str) -> tuple[str, str, dict] | None:
+    from core.database import CalendarCal, CalendarTask, SessionLocal
+
+    db = SessionLocal()
+    try:
+        task = (
+            db.query(CalendarTask)
+            .join(CalendarCal)
+            .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+            .first()
+        )
+        if not task or not task.calendar or task.calendar.source != "caldav":
+            return None
+        return task.calendar.source, task.calendar.id, _task_payload(task)
+    finally:
+        db.close()
+
+
+def _load_task_delete_for_writeback(owner: str, uid: str) -> tuple[str, str, dict] | None:
+    from core.database import CalendarCal, CalendarDeletedTask, CalendarTask, SessionLocal
+
+    db = SessionLocal()
+    try:
+        tombstone = db.query(CalendarDeletedTask).filter(
+            CalendarDeletedTask.uid == uid,
+            CalendarDeletedTask.owner == owner,
+        ).first()
+        if tombstone:
+            return "caldav", tombstone.calendar_id, {"uid": uid}
+
+        task = (
+            db.query(CalendarTask)
+            .join(CalendarCal)
+            .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+            .first()
+        )
+        if not task or not task.calendar or task.calendar.source != "caldav":
+            return None
+        return task.calendar.source, task.calendar.id, {"uid": uid}
+    finally:
+        db.close()
+
+
+def _pending_writeback_task_uids(owner: str) -> tuple[list[str], list[str]]:
+    from core.database import CalendarCal, CalendarDeletedTask, CalendarTask, SessionLocal
+
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(CalendarTask.uid)
+            .join(CalendarCal)
+            .filter(
+                CalendarCal.owner == owner,
+                CalendarCal.source == "caldav",
+                CalendarTask.status != "cancelled",
+                (
+                    (CalendarTask.caldav_sync_pending.isnot(None))
+                    | (CalendarTask.remote_href.is_(None))
+                ),
+            )
+            .all()
+        )
+        delete_rows = (
+            db.query(CalendarDeletedTask.uid)
+            .filter(CalendarDeletedTask.owner == owner)
+            .all()
+        )
+        return [row[0] for row in rows], [row[0] for row in delete_rows]
+    finally:
+        db.close()
+
+
 def _extract_caldav_accounts(prefs: dict) -> list:
     """Extract caldav accounts from a preference dictionary, migrating legacy caldav if present."""
     if "caldav_accounts" in prefs:
@@ -663,7 +910,7 @@ async def sync_caldav(owner: str) -> dict:
             "errors": ["CalDAV is not configured"],
         }
 
-    totals: dict = {"calendars": 0, "events": 0, "deleted": 0, "errors": []}
+    totals: dict = {"calendars": 0, "events": 0, "deleted": 0, "tasks": 0, "deleted_tasks": 0, "errors": []}
     for acc in accounts:
         url = (acc.get("url") or "").strip()
         user = (acc.get("username") or "").strip()
@@ -688,6 +935,8 @@ async def sync_caldav(owner: str) -> dict:
         totals["calendars"] += result.get("calendars", 0)
         totals["events"] += result.get("events", 0)
         totals["deleted"] += result.get("deleted", 0)
+        totals["tasks"] += result.get("tasks", 0)
+        totals["deleted_tasks"] += result.get("deleted_tasks", 0)
         for err in result.get("errors", []):
             totals["errors"].append(f"{label}: {err}")
     return totals
@@ -741,16 +990,67 @@ async def push_pending_events(owner: str) -> dict:
     return result
 
 
+async def push_task_create(owner: str, uid: str) -> dict:
+    loaded = _load_task_for_writeback(owner, uid)
+    if not loaded:
+        return {"ok": True, "skipped": True}
+    source, calendar_id, payload = loaded
+    from src.caldav_writeback import writeback_task
+    return await writeback_task(owner, source, calendar_id, payload)
+
+
+async def push_task_update(owner: str, uid: str) -> dict:
+    return await push_task_create(owner, uid)
+
+
+async def push_task_delete(owner: str, uid: str) -> dict:
+    loaded = _load_task_delete_for_writeback(owner, uid)
+    if not loaded:
+        return {"ok": True, "skipped": True}
+    source, calendar_id, payload = loaded
+    from src.caldav_writeback import writeback_task
+    return await writeback_task(owner, source, calendar_id, payload, delete=True)
+
+
+async def push_pending_tasks(owner: str) -> dict:
+    result = {"tasks": 0, "errors": []}
+    uids, delete_uids = _pending_writeback_task_uids(owner)
+    for task_uid in uids:
+        try:
+            out = await push_task_update(owner, task_uid)
+            if out.get("ok"):
+                result["tasks"] += 1
+            elif not out.get("skipped"):
+                result["errors"].append(f"{task_uid}: {str(out.get('error') or out)[:160]}")
+        except Exception as e:
+            logger.warning("CalDAV pending task push failed for uid=%s: %s", task_uid, e)
+            result["errors"].append(f"{task_uid}: {str(e)[:160]}")
+    for task_uid in delete_uids:
+        try:
+            out = await push_task_delete(owner, task_uid)
+            if out.get("ok"):
+                result["tasks"] += 1
+            elif not out.get("skipped"):
+                result["errors"].append(f"{task_uid}: {str(out.get('error') or out)[:160]}")
+        except Exception as e:
+            logger.warning("CalDAV pending task delete failed for uid=%s: %s", task_uid, e)
+            result["errors"].append(f"{task_uid}: {str(e)[:160]}")
+    return result
+
+
 async def sync_caldav_direction(owner: str, direction: str = "pull") -> dict:
     direction = (direction or "pull").strip().lower()
     if direction == "pull":
         return await sync_caldav(owner)
     if direction == "push":
-        return await push_pending_events(owner)
+        events = await push_pending_events(owner)
+        tasks = await push_pending_tasks(owner)
+        return {"events": events, "tasks": tasks}
     if direction == "both":
-        pushed = await push_pending_events(owner)
+        pushed_events = await push_pending_events(owner)
+        pushed_tasks = await push_pending_tasks(owner)
         pulled = await sync_caldav(owner)
-        return {"push": pushed, "pull": pulled}
+        return {"push": {"events": pushed_events, "tasks": pushed_tasks}, "pull": pulled}
     return {
         "calendars": 0,
         "events": 0,

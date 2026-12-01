@@ -82,6 +82,11 @@ let _dragUid = null;
 let _sidebarWasOpen = false;
 let _slideDir = 0;  // -1 = prev, +1 = next, 0 = none
 
+// ── VTODO / task panel state ──
+let _tasks = [];
+let _tasksOpen = false;
+let _showCompletedTasks = false;
+
 // (Single undo stack lives at `_calUndoStack` further below; this used to
 // hold a one-deep `_lastUndo` which has been collapsed into that stack.)
 
@@ -227,6 +232,132 @@ async function _syncCaldav(interactive) {
   } catch (e) {
     if (interactive) return { errors: [e.message || 'Sync failed'] };
   }
+}
+
+// ── VTODO / task API ──
+
+async function _fetchTasks() {
+  try {
+    const status = _showCompletedTasks ? 'all' : 'open';
+    const res = await fetch(`${API_BASE}/api/calendar/tasks?status=${status}`, { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      _tasks = data.tasks || [];
+    } else {
+      console.error('Failed to fetch tasks:', res.status);
+    }
+  } catch (e) { console.error('Failed to fetch tasks:', e); _tasks = []; }
+}
+
+async function _toggleTaskComplete(uid, completed) {
+  try {
+    const url = completed
+      ? `${API_BASE}/api/calendar/tasks/${uid}/uncomplete`
+      : `${API_BASE}/api/calendar/tasks/${uid}/complete`;
+    const res = await fetch(url, { method: 'POST', credentials: 'same-origin' });
+    if (res.ok) { await _fetchTasks(); _render(); }
+    else { console.error('Task toggle failed:', res.status); }
+  } catch (e) { console.error('Task toggle failed:', e); }
+}
+
+async function _createTaskFromPanel(summary, due) {
+  try {
+    const body = { summary };
+    if (due) body.due = due;
+    const res = await fetch(`${API_BASE}/api/calendar/tasks`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) { await _fetchTasks(); _render(); }
+    else { console.error('Task create failed:', res.status); }
+  } catch (e) { console.error('Task create failed:', e); }
+}
+
+async function _deleteTaskFromPanel(uid) {
+  try {
+    const res = await fetch(`${API_BASE}/api/calendar/tasks/${uid}`, {
+      method: 'DELETE', credentials: 'same-origin',
+    });
+    if (res.ok) { await _fetchTasks(); _render(); }
+    else { console.error('Task delete failed:', res.status); }
+  } catch (e) { console.error('Task delete failed:', e); }
+}
+
+function _renderTaskPanel() {
+  if (!_tasksOpen) return '';
+  const items = _tasks.map(t => {
+    const checked = t.status === 'completed';
+    const cls = checked ? ' completed' : '';
+    const dueStr = t.due ? new Date(t.due).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+    const pct = t.percent_complete && t.percent_complete < 100 ? ` <span class="cal-task-pct">${t.percent_complete}%</span>` : '';
+    return `<div class="cal-task-item${cls}" data-uid="${_e(t.uid)}">
+      <input type="checkbox" class="cal-task-check" ${checked ? 'checked' : ''} data-uid="${_e(t.uid)}" />
+      <span class="cal-task-summary">${_e(t.summary)}</span>
+      ${dueStr ? `<span class="cal-task-due">${dueStr}</span>` : ''}${pct}
+      <button class="cal-task-del" data-uid="${_e(t.uid)}" title="Delete">&times;</button>
+    </div>`;
+  }).join('');
+  return `<div class="cal-task-panel">
+    <div class="cal-task-panel-header">
+      <span>Tasks</span>
+      <label class="cal-task-show-done"><input type="checkbox" id="cal-task-show-done" ${_showCompletedTasks ? 'checked' : ''} /> Show completed</label>
+    </div>
+    ${items || '<div class="cal-task-empty">No tasks</div>'}
+    <div class="cal-task-form">
+      <input type="text" id="cal-task-new-summary" class="cal-task-input" placeholder="New task..." />
+      <input type="date" id="cal-task-new-due" class="cal-task-input cal-task-due-input" />
+      <button id="cal-task-add-btn" class="cal-task-add-btn">Add</button>
+    </div>
+  </div>`;
+}
+
+function _bindTaskPanelEvents() {
+  if (!_tasksOpen) return;
+  document.querySelectorAll('.cal-task-check').forEach(cb => {
+    cb.addEventListener('change', () => {
+      _toggleTaskComplete(cb.dataset.uid, cb.checked ? false : true);
+    });
+  });
+  document.querySelectorAll('.cal-task-del').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _deleteTaskFromPanel(btn.dataset.uid);
+    });
+  });
+  const showDone = document.getElementById('cal-task-show-done');
+  if (showDone) showDone.addEventListener('change', async () => {
+    _showCompletedTasks = showDone.checked;
+    await _fetchTasks();
+    _render();
+  });
+  const addBtn = document.getElementById('cal-task-add-btn');
+  if (addBtn) addBtn.addEventListener('click', () => {
+    const summary = document.getElementById('cal-task-new-summary')?.value?.trim();
+    const due = document.getElementById('cal-task-new-due')?.value;
+    if (summary) _createTaskFromPanel(summary, due);
+  });
+  const summaryInput = document.getElementById('cal-task-new-summary');
+  if (summaryInput) summaryInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const summary = summaryInput.value.trim();
+      const due = document.getElementById('cal-task-new-due')?.value;
+      if (summary) _createTaskFromPanel(summary, due);
+    }
+  });
+}
+
+function _taskChipsForDay(dayStr) {
+  // Returns HTML for task chips on a given day (YYYY-MM-DD)
+  const chips = _tasks.filter(t => {
+    if (!t.due || t.status === 'completed') return false;
+    const d = t.due.slice(0, 10);
+    return d === dayStr;
+  });
+  if (!chips.length) return '';
+  return chips.map(t =>
+    `<div class="cal-task-chip" title="${_e(t.summary)}">${_e(t.summary.length > 18 ? t.summary.slice(0, 16) + '...' : t.summary)}</div>`
+  ).join('');
 }
 
 function _optimisticEvent(data, uid) {
@@ -956,6 +1087,22 @@ function _render() {
   else if (_view === 'year') _renderYear();
   else if (_view === 'week') _renderWeek();
   else _renderMonth();
+  // Task panel — injected after the view renders
+  const calBody = document.getElementById('cal-body');
+  if (calBody && _tasksOpen) {
+    const existing = calBody.querySelector('.cal-task-panel');
+    if (!existing) {
+      calBody.insertAdjacentHTML('beforeend', _renderTaskPanel());
+    }
+    _bindTaskPanelEvents();
+  }
+  // Wire tasks toggle button
+  const tasksBtn = document.getElementById('cal-tasks-toggle');
+  if (tasksBtn) tasksBtn.addEventListener('click', async () => {
+    _tasksOpen = !_tasksOpen;
+    if (_tasksOpen) await _fetchTasks();
+    _render();
+  });
   // Prefetch adjacent in background after a short delay
   setTimeout(() => _prefetchAdjacent(), 200);
   _updateToolbarClock();
@@ -1056,6 +1203,7 @@ function _headerHTML() {
           `<button class="cal-view-btn${_view === v ? ' active' : ''}" data-view="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`
         ).join('')}
       </div>
+      <button class="cal-nav cal-tasks-btn${_tasksOpen ? ' active' : ''}" id="cal-tasks-toggle" title="Toggle task panel">Tasks</button>
       <button class="cal-nav" id="cal-settings" title="Calendar settings" style="position:relative;top:-3px;"><svg width="13" height="13" style="position:relative;top:2px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.68 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       <button class="cal-nav${window._calSyncing ? ' cal-syncing' : ''}${window._calSyncDone ? ' cal-sync-done' : ''}" id="cal-sync" title="Refresh from database" style="position:relative;top:-3px;">${window._calSyncDone ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg>'}</button>
       ${_filtersToggleHTML()}
@@ -1193,6 +1341,7 @@ async function _renderMonth() {
         }
         if (dayEvents.length > maxInline) h += `<div class="cal-event-more">+${dayEvents.length - maxInline} more</div>`;
       }
+      h += _taskChipsForDay(d);
       h += '</div>';
     }
     h += '</div>';
@@ -4246,7 +4395,7 @@ function openCalendar(options = {}) {
     wp.element.style.margin = '40px auto';
     body.querySelector('.cal-loading').appendChild(wp.element);
   }
-  _fetchCalendars().then(() => _render());
+  _fetchCalendars().then(() => { _fetchTasks().then(() => _render()); });
 }
 
 // Open the calendar focused on a specific event (by uid) or date.

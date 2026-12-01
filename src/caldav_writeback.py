@@ -1,19 +1,21 @@
 """CalDAV write-back: push local create/update/delete out to the remote (#800).
 
-``src/caldav_sync.py`` is a one-way pull (remote → local). So events created,
-edited, or deleted in Odysseus on a CalDAV-backed calendar only changed the local
-SQLite copy and never reached the server (iCloud/Nextcloud/Radicale/Fastmail) —
-they'd silently disappear on the next pull and never show on the user's phone.
+``src/caldav_sync.py`` is a one-way pull (remote → local). So events and tasks
+created, edited, or deleted in Odysseus on a CalDAV-backed calendar only changed
+the local SQLite copy and never reached the server (iCloud/Nextcloud/Radicale/
+Fastmail) — they'd silently disappear on the next pull and never show on the
+user's phone.
 
-This adds the missing write half. The remote calendar URL isn't stored locally
-(the local calendar id is a one-way hash of it), so we re-discover the remote
-calendar by matching that same hash, then PUT/DELETE the VEVENT by its UID via
-the `caldav` lib. Writes are best-effort: the local DB stays the source of truth,
-and a remote failure is reported, never fatal to the local operation.
+This adds the missing write half for both VEVENT and VTODO. The remote calendar
+URL isn't stored locally (the local calendar id is a one-way hash of it), so we
+re-discover the remote calendar by matching that same hash, then PUT/DELETE the
+resource by its UID via the ``caldav`` lib. Writes are best-effort: the local DB
+stays the source of truth, and a remote failure is reported, never fatal to the
+local operation.
 
-The pure pieces (``build_event_ical``, ``find_remote_calendar``, ``push_event``)
-take their inputs by argument so they unit-test against a fake client with no
-network.
+The pure pieces (``build_event_ical``/``build_task_ical``,
+``find_remote_calendar``, ``push_event``/``push_task``) take their inputs by
+argument so they unit-test against a fake client with no network.
 """
 
 import asyncio
@@ -308,4 +310,230 @@ async def writeback_event(owner: str, calendar_source: str, calendar_id: str,
         logger.exception("CalDAV write-back raised")
         result = {"ok": False, "error": str(e)[:200]}
         _persist_writeback_result(owner, calendar_id, (ev or {}).get("uid", ""), result, delete=delete)
+        return result
+
+
+# ── VTODO write-back ──
+
+_STATUS_TO_ICAL = {
+    "needs-action": "NEEDS-ACTION",
+    "in-process": "IN-PROCESS",
+    "completed": "COMPLETED",
+    "cancelled": "CANCELLED",
+}
+
+
+def build_task_ical(task: dict) -> str:
+    """Serialize a local task dict to a VCALENDAR/VTODO iCalendar string."""
+    from icalendar import Calendar, Todo as iTodo
+
+    cal = Calendar()
+    cal.add("prodid", "-//Odysseus//CalDAV write-back//EN")
+    cal.add("version", "2.0")
+
+    vt = iTodo()
+    vt.add("uid", task["uid"])
+    vt.add("summary", task.get("summary") or "")
+    if task.get("description"):
+        vt.add("description", task["description"])
+
+    due = task.get("due")
+    if due:
+        if task.get("all_day"):
+            vt.add("due", due.date())
+        elif task.get("is_utc"):
+            vt.add("due", due.replace(tzinfo=timezone.utc))
+        else:
+            vt.add("due", due)
+
+    dtstart = task.get("dtstart")
+    if dtstart:
+        if task.get("all_day"):
+            vt.add("dtstart", dtstart.date())
+        elif task.get("is_utc"):
+            vt.add("dtstart", dtstart.replace(tzinfo=timezone.utc))
+        else:
+            vt.add("dtstart", dtstart)
+
+    status_str = _STATUS_TO_ICAL.get(task.get("status", "needs-action"), "NEEDS-ACTION")
+    vt.add("status", status_str)
+
+    if task.get("completed_at"):
+        completed = task["completed_at"]
+        vt.add("completed", completed.replace(tzinfo=timezone.utc) if task.get("is_utc") else completed)
+
+    if task.get("percent_complete") is not None:
+        vt.add("percent-complete", task["percent_complete"])
+
+    if task.get("priority") is not None and task["priority"] != 0:
+        vt.add("priority", task["priority"])
+
+    if task.get("categories"):
+        vt.add("categories", task["categories"].split(","))
+
+    cal.add_component(vt)
+    return cal.to_ical().decode("utf-8")
+
+
+def push_task(calendars, local_cal_id: str, task: dict, *, delete: bool = False,
+              owner: str = "", account_id: str = "") -> dict:
+    """Create/update (or delete) a task on the matching remote calendar."""
+    uid = (task or {}).get("uid") if isinstance(task, dict) else None
+    if not uid:
+        return {"ok": False, "error": "task uid is required"}
+
+    remote = find_remote_calendar(calendars, local_cal_id, owner=owner, account_id=account_id)
+    if remote is None:
+        return {"ok": False, "error": "remote calendar not found"}
+    remote_url = str(getattr(remote, "url", "") or "")
+
+    try:
+        existing = remote.todo_by_uid(uid)
+    except Exception:
+        existing = None
+
+    if delete:
+        if existing is None:
+            return {"ok": True, "note": "already absent on remote", "calendar_url": remote_url}
+        existing.delete()
+        return {
+            "ok": True,
+            "calendar_url": remote_url,
+            "remote_href": _resource_href(existing),
+            "remote_etag": _resource_etag(existing),
+        }
+
+    ical = build_task_ical(task)
+    if existing is not None:
+        existing.data = ical
+        existing.save()
+        return {
+            "ok": True,
+            "updated": True,
+            "calendar_url": remote_url,
+            "remote_href": _resource_href(existing),
+            "remote_etag": _resource_etag(existing),
+        }
+    created = remote.save_todo(ical)
+    return {
+        "ok": True,
+        "created": True,
+        "calendar_url": remote_url,
+        "remote_href": _resource_href(created),
+        "remote_etag": _resource_etag(created),
+    }
+
+
+def _writeback_task_blocking(local_cal_id, task, delete, url, username, password,
+                             owner="", account_id="") -> dict:
+    from src.caldav_sync import _build_dav_client
+    client = _build_dav_client(url, username, password)
+    try:
+        calendars = _discover_calendars(client)
+        if not calendars:
+            return {"ok": False, "error": "no remote calendars discovered"}
+        return push_task(calendars, local_cal_id, task, delete=delete,
+                         owner=owner, account_id=account_id)
+    finally:
+        client.close()
+
+
+def _persist_task_writeback_result(owner: str, calendar_id: str, uid: str, result: dict, *, delete: bool) -> None:
+    from core.database import CalendarCal, CalendarDeletedTask, CalendarTask, SessionLocal
+
+    if not uid or not isinstance(result, dict):
+        return
+
+    db = SessionLocal()
+    try:
+        calendar = db.query(CalendarCal).filter(
+            CalendarCal.id == calendar_id,
+            CalendarCal.owner == owner,
+        ).first()
+        if calendar and result.get("calendar_url"):
+            calendar.caldav_base_url = result.get("calendar_url")
+
+        if delete:
+            tombstone = db.query(CalendarDeletedTask).filter(
+                CalendarDeletedTask.uid == uid,
+                CalendarDeletedTask.owner == owner,
+            ).first()
+            if result.get("ok"):
+                if tombstone:
+                    db.delete(tombstone)
+            elif tombstone:
+                tombstone.last_error = str(result.get("error") or result)[:500]
+            db.commit()
+            return
+
+        task = (
+            db.query(CalendarTask)
+            .join(CalendarCal)
+            .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+            .first()
+        )
+        if task and result.get("ok"):
+            if result.get("remote_href"):
+                task.remote_href = result.get("remote_href")
+            if result.get("remote_etag"):
+                task.remote_etag = result.get("remote_etag")
+            task.caldav_sync_pending = None
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("CalDAV task write-back metadata persistence failed")
+    finally:
+        db.close()
+
+
+async def writeback_task(owner: str, calendar_source: str, calendar_id: str,
+                         task: dict, *, delete: bool = False) -> dict:
+    """Best-effort push of a local task change to the remote CalDAV server."""
+    if calendar_source != "caldav":
+        return {"skipped": "not a caldav calendar"}
+    try:
+        from src.caldav_sync import _load_caldav_accounts
+        from src.secret_storage import decrypt
+        from core.database import CalendarCal, SessionLocal
+
+        accounts = _load_caldav_accounts(owner)
+        if not accounts:
+            return {"skipped": "caldav not configured"}
+
+        acc = None
+        if len(accounts) > 1:
+            db = SessionLocal()
+            try:
+                cal_row = db.query(CalendarCal).filter(CalendarCal.id == calendar_id).first()
+                cal_account_id = cal_row.account_id if cal_row else None
+            finally:
+                db.close()
+            if cal_account_id:
+                acc = next((a for a in accounts if a.get("id") == cal_account_id), None)
+        if acc is None:
+            acc = accounts[0]
+
+        url = (acc.get("url") or "").strip()
+        user = (acc.get("username") or "").strip()
+        pw = decrypt(acc.get("password") or "")
+        if not (url and user and pw):
+            return {"skipped": "caldav account credentials incomplete"}
+        from src.caldav_sync import validate_caldav_url
+        try:
+            url = validate_caldav_url(url)
+        except ValueError as e:
+            logger.warning("CalDAV task write-back URL rejected: %s", e)
+            return {"ok": False, "error": str(e)[:200]}
+        acc_id = acc.get("id") or ""
+        result = await asyncio.to_thread(
+            _writeback_task_blocking, calendar_id, task, delete, url, user, pw, owner, acc_id
+        )
+        _persist_task_writeback_result(owner, calendar_id, (task or {}).get("uid", ""), result, delete=delete)
+        if not result.get("ok"):
+            logger.warning("CalDAV task write-back did not apply: %s", result.get("error") or result)
+        return result
+    except Exception as e:
+        logger.exception("CalDAV task write-back raised")
+        result = {"ok": False, "error": str(e)[:200]}
+        _persist_task_writeback_result(owner, calendar_id, (task or {}).get("uid", ""), result, delete=delete)
         return result

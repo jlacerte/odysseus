@@ -5,16 +5,21 @@ import json
 import re
 import uuid
 from datetime import datetime, date, timedelta, timezone
-from typing import Optional, List, Any
+from typing import Literal, Optional, List, Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File
-from pydantic import BaseModel
+from pydantic import BaseModel, conint
 from sqlalchemy import or_, and_
 from sqlalchemy.exc import IntegrityError
 from dateutil.rrule import rrulestr
 
 from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, Note
+try:
+    from core.database import CalendarTask, CalendarDeletedTask
+except (ImportError, AttributeError):
+    CalendarTask = None  # type: ignore[assignment,misc]
+    CalendarDeletedTask = None  # type: ignore[assignment,misc]
 from core.notes_markdown import items_to_markdown
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
@@ -224,6 +229,95 @@ def _record_caldav_delete_tombstone(db, ev: CalendarEvent, owner: str) -> None:
     tombstone.summary = ev.summary or ""
     tombstone.last_error = None
 
+
+def _get_or_404_task(db, uid: str, owner: str) -> CalendarTask:
+    task = (
+        db.query(CalendarTask)
+        .join(CalendarCal)
+        .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+        .first()
+    )
+    if not task:
+        raise HTTPException(404, "Task not found")
+    return task
+
+
+def _task_to_dict(task: CalendarTask) -> dict:
+    d = {
+        "uid": task.uid,
+        "calendar_id": task.calendar_id,
+        "summary": task.summary or "",
+        "description": task.description or "",
+        "due": task.due.isoformat() + ("Z" if task.is_utc else "") if task.due else None,
+        "dtstart": task.dtstart.isoformat() + ("Z" if task.is_utc else "") if task.dtstart else None,
+        "completed_at": task.completed_at.isoformat() + "Z" if task.completed_at else None,
+        "status": task.status or "needs-action",
+        "percent_complete": task.percent_complete,
+        "priority": task.priority or 0,
+        "categories": task.categories or "",
+        "related_to": task.related_to or "",
+        "all_day": bool(task.all_day),
+        "origin": task.origin,
+    }
+    if task.calendar:
+        d["calendar"] = task.calendar.name
+    return d
+
+
+async def _push_caldav_task_after_commit(owner: str, uid: str, action: str):
+    """Best-effort CalDAV write-through for tasks."""
+    try:
+        result = {"ok": True}
+        if action == "create":
+            from src.caldav_sync import push_task_create
+            result = await push_task_create(owner, uid)
+        elif action == "update":
+            from src.caldav_sync import push_task_update
+            result = await push_task_update(owner, uid)
+        elif action == "delete":
+            from src.caldav_sync import push_task_delete
+            result = await push_task_delete(owner, uid)
+        if result and not result.get("ok") and not result.get("skipped"):
+            raise RuntimeError(result.get("error") or result)
+    except Exception as e:
+        logger.warning("CalDAV task %s push failed for uid=%s: %s", action, uid, e)
+        if action in {"create", "update"}:
+            db = SessionLocal()
+            try:
+                task = (
+                    db.query(CalendarTask)
+                    .join(CalendarCal)
+                    .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+                    .first()
+                )
+                if task:
+                    task.caldav_sync_pending = action
+                    db.commit()
+            except Exception:
+                db.rollback()
+                logger.debug("Could not set caldav_sync_pending for task uid=%s", uid, exc_info=True)
+            finally:
+                db.close()
+
+
+def _record_caldav_delete_task_tombstone(db, task: CalendarTask, owner: str) -> None:
+    if not (task.calendar and task.calendar.source == "caldav"):
+        return
+    tombstone = db.query(CalendarDeletedTask).filter(
+        CalendarDeletedTask.uid == task.uid,
+        CalendarDeletedTask.owner == owner,
+    ).first()
+    if not tombstone:
+        tombstone = CalendarDeletedTask(uid=task.uid, owner=owner)
+        db.add(tombstone)
+    tombstone.calendar_id = task.calendar_id
+    tombstone.remote_href = task.remote_href
+    tombstone.remote_etag = task.remote_etag
+    tombstone.caldav_base_url = getattr(task.calendar, "caldav_base_url", None)
+    tombstone.summary = task.summary or ""
+    tombstone.last_error = None
+
+
 # ── Pydantic models ──
 
 class EventCreate(BaseModel):
@@ -249,6 +343,28 @@ class EventUpdate(BaseModel):
     rrule: Optional[str] = None
     color: Optional[str] = None
     reminder_minutes: Optional[int] = None
+
+
+class TaskCreate(BaseModel):
+    summary: str
+    due: Optional[str] = None
+    description: str = ""
+    calendar_href: Optional[str] = None
+    priority: int = 0
+    categories: str = ""
+
+
+TASK_STATUS = Literal["needs-action", "in-process", "completed", "cancelled"]
+
+
+class TaskUpdate(BaseModel):
+    summary: Optional[str] = None
+    due: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[TASK_STATUS] = None
+    priority: Optional[conint(ge=0, le=9)] = None
+    categories: Optional[str] = None
+    percent_complete: Optional[conint(ge=0, le=100)] = None
 
 
 # ── Helpers ──
@@ -1350,6 +1466,221 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             raise HTTPException(500, "Failed to list calendars")
         finally:
             db.close()
+
+    # ── Task endpoints ──
+
+    @router.get("/tasks")
+    async def list_tasks(request: Request, status: str = "open", start: str = "", end: str = "", calendar: str = ""):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            q = db.query(CalendarTask).join(CalendarCal).filter(CalendarCal.owner == owner)
+            if status == "open":
+                q = q.filter(CalendarTask.status.in_(["needs-action", "in-process"]))
+            elif status == "completed":
+                q = q.filter(CalendarTask.status == "completed")
+            # "all" = no status filter
+            if start:
+                try:
+                    q = q.filter(CalendarTask.due >= _parse_dt(start))
+                except ValueError:
+                    pass
+            if end:
+                try:
+                    q = q.filter(CalendarTask.due <= _parse_dt(end))
+                except ValueError:
+                    pass
+            if calendar:
+                q = q.filter(
+                    (CalendarTask.calendar_id == calendar) | (CalendarCal.name == calendar)
+                )
+            tasks = q.order_by(CalendarTask.due.asc().nullslast()).all()
+            return {"tasks": [_task_to_dict(t) for t in tasks]}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Failed to list tasks: %s", e)
+            raise HTTPException(500, "Failed to list tasks")
+        finally:
+            db.close()
+
+    @router.post("/tasks")
+    async def create_task(request: Request, data: TaskCreate):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            cal = None
+            if data.calendar_href:
+                cal = db.query(CalendarCal).filter(
+                    CalendarCal.id == data.calendar_href, CalendarCal.owner == owner
+                ).first()
+            if not cal:
+                cal = _ensure_default_calendar(db, owner)
+
+            uid = str(uuid.uuid4())
+            due_dt = None
+            is_utc = False
+            all_day = False
+            if data.due:
+                due_dt, is_utc = _parse_dt_pair(data.due)
+                # Date-only due → all-day task
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", data.due.strip()):
+                    all_day = True
+
+            task = CalendarTask(
+                uid=uid,
+                calendar_id=cal.id,
+                summary=data.summary,
+                description=data.description,
+                due=due_dt,
+                all_day=all_day,
+                is_utc=is_utc and not all_day,
+                status="needs-action",
+                priority=data.priority,
+                categories=data.categories,
+                origin=None,
+                caldav_sync_pending="create" if cal.source == "caldav" else None,
+            )
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+            if cal.source == "caldav":
+                await _push_caldav_task_after_commit(owner, uid, "create")
+            return {"ok": True, "uid": uid, "task": _task_to_dict(task)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            logger.error("Failed to create task: %s", e)
+            raise HTTPException(500, "Failed to create task")
+        finally:
+            db.close()
+
+    @router.get("/tasks/{uid}")
+    async def get_task(request: Request, uid: str):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            task = _get_or_404_task(db, uid, owner)
+            return {"task": _task_to_dict(task)}
+        finally:
+            db.close()
+
+    @router.put("/tasks/{uid}")
+    async def update_task(request: Request, uid: str, data: TaskUpdate):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            task = _get_or_404_task(db, uid, owner)
+            if data.summary is not None:
+                task.summary = data.summary
+            if data.description is not None:
+                task.description = data.description
+            if data.due is not None:
+                task.due, _utc = _parse_dt_pair(data.due)
+                if _utc:
+                    task.is_utc = True
+            if data.status is not None:
+                task.status = data.status.lower()
+            if data.priority is not None:
+                task.priority = data.priority
+            if data.categories is not None:
+                task.categories = data.categories
+            if data.percent_complete is not None:
+                task.percent_complete = data.percent_complete
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                task.caldav_sync_pending = "update"
+            db.commit()
+            db.refresh(task)
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "update")
+            return {"ok": True, "task": _task_to_dict(task)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            logger.error("Failed to update task: %s", e)
+            raise HTTPException(500, "Failed to update task")
+        finally:
+            db.close()
+
+    @router.post("/tasks/{uid}/complete")
+    async def complete_task(request: Request, uid: str):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            task = _get_or_404_task(db, uid, owner)
+            task.status = "completed"
+            task.completed_at = datetime.utcnow()
+            task.percent_complete = 100
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                task.caldav_sync_pending = "update"
+            db.commit()
+            db.refresh(task)
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "update")
+            return {"ok": True, "task": _task_to_dict(task)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            logger.error("Failed to complete task: %s", e)
+            raise HTTPException(500, "Failed to complete task")
+        finally:
+            db.close()
+
+    @router.post("/tasks/{uid}/uncomplete")
+    async def uncomplete_task(request: Request, uid: str):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            task = _get_or_404_task(db, uid, owner)
+            task.status = "needs-action"
+            task.completed_at = None
+            task.percent_complete = 0
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                task.caldav_sync_pending = "update"
+            db.commit()
+            db.refresh(task)
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "update")
+            return {"ok": True, "task": _task_to_dict(task)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            logger.error("Failed to uncomplete task: %s", e)
+            raise HTTPException(500, "Failed to uncomplete task")
+        finally:
+            db.close()
+
+    @router.delete("/tasks/{uid}")
+    async def delete_task(request: Request, uid: str):
+        owner = _require_user(request)
+        db = SessionLocal()
+        try:
+            task = _get_or_404_task(db, uid, owner)
+            is_caldav = task.calendar and task.calendar.source == "caldav"
+            if is_caldav:
+                _record_caldav_delete_task_tombstone(db, task, owner)
+            db.delete(task)
+            db.commit()
+            if is_caldav:
+                await _push_caldav_task_after_commit(owner, uid, "delete")
+            return {"ok": True}
+        except HTTPException:
+            raise
+        except Exception as e:
+            db.rollback()
+            logger.error("Failed to delete task: %s", e)
+            raise HTTPException(500, "Failed to delete task")
+        finally:
+            db.close()
+
+    # ── Event endpoints ──
 
     @router.get("/events")
     async def list_events(request: Request, start: str, end: str, calendar: str = ""):
