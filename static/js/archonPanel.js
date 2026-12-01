@@ -110,12 +110,6 @@ function _duration(seconds) {
 // XSS-safe text helper
 // ---------------------------------------------------------------------------
 
-function _esc(text) {
-  const el = document.createElement('span');
-  el.textContent = text || '';
-  return el.innerHTML;
-}
-
 function _text(tag, content, className) {
   const el = document.createElement(tag);
   el.textContent = content || '';

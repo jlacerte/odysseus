@@ -147,7 +147,7 @@ def _total_steps_from_events(events: List[sqlite3.Row]) -> Optional[int]:
 # Time helpers
 # ---------------------------------------------------------------------------
 
-def _parse_ts(ts_str: Optional[str]) -> Optional[datetime]:
+def parse_ts(ts_str: Optional[str]) -> Optional[datetime]:
     if not ts_str:
         return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
@@ -159,7 +159,7 @@ def _parse_ts(ts_str: Optional[str]) -> Optional[datetime]:
     return None
 
 
-def _minutes_ago(ts: Optional[datetime]) -> Optional[float]:
+def minutes_ago(ts: Optional[datetime]) -> Optional[float]:
     if not ts:
         return None
     now = datetime.now(timezone.utc)
@@ -230,8 +230,8 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
         last_act = _last_action_summary(events)
         branch = _branch_from_working_path(row["working_path"])
 
-        last_activity_ts = _parse_ts(row["last_activity_at"])
-        mins_ago = _minutes_ago(last_activity_ts)
+        last_activity_ts = parse_ts(row["last_activity_at"])
+        mins_ago = minutes_ago(last_activity_ts)
         is_stale = mins_ago is not None and mins_ago > _ACTIVE_THRESHOLD_MIN
 
         if not is_stale:
@@ -273,8 +273,8 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
     for row in recent_rows:
         title_text = _extract_title(row["conv_title"], row["user_message"])
         issue_num = _extract_issue_number(title_text)
-        started = _parse_ts(row["started_at"])
-        completed = _parse_ts(row["completed_at"])
+        started = parse_ts(row["started_at"])
+        completed = parse_ts(row["completed_at"])
         duration_sec = None
         if started and completed:
             duration_sec = int((completed - started).total_seconds())
@@ -310,7 +310,8 @@ def get_run_log(db_path: Optional[str] = None, run_id: str = "",
     limit = max(1, min(limit, 1000))
     try:
         conn = open_readonly(path)
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        logger.warning("Archon log DB open error: %s", e)
         return []
     try:
         rows = conn.execute(
@@ -331,7 +332,8 @@ def get_run_log(db_path: Optional[str] = None, run_id: str = "",
                 "created_at": r["created_at"],
             })
         return list(reversed(result))
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        logger.warning("Archon log query error: %s", e)
         return []
     finally:
         conn.close()

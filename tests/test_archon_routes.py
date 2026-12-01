@@ -154,6 +154,50 @@ def test_badge_clear_works(archon_routes, tmp_path, monkeypatch):
     assert state["pending_badge"] is None
 
 
+def test_log_requires_admin(archon_routes):
+    endpoint_fn, http_exc = archon_routes
+    get_log = endpoint_fn("/api/archon/log/{run_id}")
+
+    with pytest.raises(http_exc) as exc:
+        asyncio.run(get_log(_NonAdminRequest(), run_id="run1"))
+    assert exc.value.status_code == 403
+
+
+def test_log_returns_events(archon_routes, tmp_path, monkeypatch):
+    endpoint_fn, _ = archon_routes
+
+    db_path = str(tmp_path / "archon.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_SCHEMA)
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(archon_status, "get_archon_db_path", lambda: db_path)
+
+    get_log = endpoint_fn("/api/archon/log/{run_id}")
+    result = asyncio.run(get_log(_AdminRequest(), run_id="nonexistent"))
+    assert result["status"] == "success"
+    assert result["events"] == []
+
+
+def test_badge_requires_admin(archon_routes):
+    endpoint_fn, http_exc = archon_routes
+    get_badge = endpoint_fn("/api/archon/badge")
+
+    with pytest.raises(http_exc) as exc:
+        asyncio.run(get_badge(_NonAdminRequest()))
+    assert exc.value.status_code == 403
+
+
+def test_badge_clear_requires_admin(archon_routes):
+    endpoint_fn, http_exc = archon_routes
+    clear_badge = endpoint_fn("/api/archon/badge/clear", "POST")
+
+    with pytest.raises(http_exc) as exc:
+        asyncio.run(clear_badge(_NonAdminRequest()))
+    assert exc.value.status_code == 403
+
+
 def test_missing_db_returns_not_found_status(archon_routes, tmp_path, monkeypatch):
     endpoint_fn, _ = archon_routes
 

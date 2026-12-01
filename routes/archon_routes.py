@@ -1,9 +1,9 @@
-"""Archon status routes -- /api/archon/status, /api/archon/log/{run_id}, /api/archon/badge."""
+"""Archon status routes -- /api/archon/status, /api/archon/log/{run_id}, /api/archon/badge, /api/archon/badge/clear."""
 
 import logging
 from typing import Any, Dict
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from core.middleware import require_admin
 from src import archon_status
@@ -21,6 +21,8 @@ def setup_archon_routes() -> APIRouter:
         try:
             result = archon_status.get_status()
             return {"status": "success", **result}
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("Archon status error: %s", e)
             return {"status": "error", "error": str(e)}
@@ -32,6 +34,8 @@ def setup_archon_routes() -> APIRouter:
         try:
             events = archon_status.get_run_log(run_id=run_id, limit=limit)
             return {"status": "success", "events": events}
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("Archon log error: %s", e)
             return {"status": "error", "error": str(e)}
@@ -42,6 +46,8 @@ def setup_archon_routes() -> APIRouter:
         try:
             state = archon_watcher.load_state()
             return {"status": "success", "pending_badge": state.get("pending_badge")}
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("Archon badge error: %s", e)
             return {"status": "error", "error": str(e)}
@@ -52,6 +58,8 @@ def setup_archon_routes() -> APIRouter:
         try:
             archon_watcher.clear_badge()
             return {"status": "success"}
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("Archon badge clear error: %s", e)
             return {"status": "error", "error": str(e)}

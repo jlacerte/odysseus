@@ -9,6 +9,7 @@ stall the event loop.
 """
 
 import asyncio
+import copy
 import json
 import logging
 import logging.handlers
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 _POLL_INTERVAL = 30  # seconds
 _SILENCE_THRESHOLD_MIN = 30  # minutes before a "silent" badge fires
+_MAX_SEEN = 500  # cap seen_* lists to prevent unbounded state file growth
 
 # ---------------------------------------------------------------------------
 # Activity logger (ASCII-only, rotating)
@@ -94,13 +96,13 @@ def load_state(state_path: Optional[str] = None) -> Dict[str, Any]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            return dict(_DEFAULT_STATE)
+            return copy.deepcopy(_DEFAULT_STATE)
         for key, default in _DEFAULT_STATE.items():
             if key not in data:
                 data[key] = default if not isinstance(default, list) else list(default)
         return data
     except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return dict(_DEFAULT_STATE)
+        return copy.deepcopy(_DEFAULT_STATE)
 
 
 def save_state(state_path: Optional[str] = None, state: Optional[Dict] = None) -> None:
@@ -213,8 +215,8 @@ def poll_once(db_path: Optional[str] = None,
                           title=run.get("title", ""))
 
         if run.get("is_stale") and rid not in seen_silent:
-            last_ts = archon_status._parse_ts(run.get("last_activity_at"))
-            mins = archon_status._minutes_ago(last_ts)
+            last_ts = archon_status.parse_ts(run.get("last_activity_at"))
+            mins = archon_status.minutes_ago(last_ts)
             if mins is not None and mins > _SILENCE_THRESHOLD_MIN:
                 seen_silent.add(rid)
                 new_badge = "error"
@@ -227,9 +229,9 @@ def poll_once(db_path: Optional[str] = None,
     finished_ids = known_running - current_running_ids
     known_running -= finished_ids
 
-    state["seen_completions"] = list(seen_completions)
-    state["seen_failures"] = list(seen_failures)
-    state["seen_silent"] = list(seen_silent)
+    state["seen_completions"] = list(seen_completions)[-_MAX_SEEN:]
+    state["seen_failures"] = list(seen_failures)[-_MAX_SEEN:]
+    state["seen_silent"] = list(seen_silent)[-_MAX_SEEN:]
     state["known_running"] = list(known_running)
     state["pending_badge"] = new_badge
 
