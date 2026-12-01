@@ -59,9 +59,17 @@ def _extract_title(conv_title: Optional[str], user_message: Optional[str]) -> st
     return text
 
 
-def _extract_issue_number(text: str) -> Optional[int]:
+def _extract_issue_number(
+    text: str, fallback: Optional[str] = None
+) -> Optional[int]:
     m = _ISSUE_RE.search(text)
-    return int(m.group(1)) if m else None
+    if m:
+        return int(m.group(1))
+    if fallback:
+        m2 = _ISSUE_RE.search(fallback)
+        if m2:
+            return int(m2.group(1))
+    return None
 
 
 def _branch_from_working_path(working_path: Optional[str]) -> Optional[str]:
@@ -69,6 +77,24 @@ def _branch_from_working_path(working_path: Optional[str]) -> Optional[str]:
         return None
     parts = working_path.replace("\\", "/").rstrip("/").split("/")
     return parts[-1] if parts else None
+
+
+def _resolve_branch(
+    conn: sqlite3.Connection, working_path: Optional[str]
+) -> Optional[str]:
+    """Prefer the real branch from isolation_environments; fall back to path."""
+    if working_path:
+        try:
+            row = conn.execute(
+                "SELECT branch_name FROM remote_agent_isolation_environments"
+                " WHERE working_path = ? LIMIT 1",
+                (working_path,),
+            ).fetchone()
+            if row and row["branch_name"]:
+                return row["branch_name"]
+        except sqlite3.OperationalError:
+            pass
+    return _branch_from_working_path(working_path)
 
 
 # ---------------------------------------------------------------------------
@@ -223,12 +249,12 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
         ).fetchall()
 
         title_text = _extract_title(row["conv_title"], row["user_message"])
-        issue_num = _extract_issue_number(title_text)
+        issue_num = _extract_issue_number(title_text, row["user_message"])
         rn = _running_nodes(events)
         cn = _completed_nodes(events)
         ts = _total_steps_from_events(events)
         last_act = _last_action_summary(events)
-        branch = _branch_from_working_path(row["working_path"])
+        branch = _resolve_branch(conn, row["working_path"])
 
         last_activity_ts = parse_ts(row["last_activity_at"])
         mins_ago = minutes_ago(last_activity_ts)
@@ -272,7 +298,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
     recent_runs = []
     for row in recent_rows:
         title_text = _extract_title(row["conv_title"], row["user_message"])
-        issue_num = _extract_issue_number(title_text)
+        issue_num = _extract_issue_number(title_text, row["user_message"])
         started = parse_ts(row["started_at"])
         completed = parse_ts(row["completed_at"])
         duration_sec = None
@@ -285,7 +311,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
             "issue_number": issue_num,
             "status": row["status"],
             "codebase_name": row["codebase_name"],
-            "branch": _branch_from_working_path(row["working_path"]),
+            "branch": _resolve_branch(conn, row["working_path"]),
             "completed_at": row["completed_at"],
             "duration_seconds": duration_sec,
         })

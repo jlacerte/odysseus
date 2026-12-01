@@ -420,6 +420,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Dedicated override for the mail attachment store, which otherwise lives "
         "under the data directory.",
     ),
+    "ODYSSEUS_ARCHON_DB": (
+        "Data directories and paths", USER,
+        "Path to the Archon SQLite database used by the admin status panel. "
+        "Defaults to ~/.archon/archon.db.",
+    ),
     "ODYSSEUS_INTERNAL_BASE": (
         "Auth and internal API", USER,
         "Base URL the in-app tool layer uses for loopback HTTP calls. Set it when "

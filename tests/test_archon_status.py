@@ -280,6 +280,22 @@ def test_issue_number_extraction():
     assert archon_status._extract_issue_number("No issue here") is None
 
 
+def test_issue_number_extracted_from_user_message(tmp_path):
+    """When conv_title has no #N but user_message contains 'issue #3', extract it."""
+    conn, db_path = _create_db(tmp_path)
+    _insert_codebase(conn)
+    _insert_conversation(conn, conv_id="conv-no-issue", title="Add archon panel")
+    _insert_run(conn, run_id="run-issue", conv_id="conv-no-issue",
+                user_message="Fix issue #3 in the panel",
+                last_activity_at=_ts(1))
+    conn.commit()
+    conn.close()
+
+    result = archon_status.get_status(db_path)
+    run = result["active_runs"][0]
+    assert run["issue_number"] == 3
+
+
 def test_last_action_summary(tmp_path):
     conn, db_path = _create_db(tmp_path)
     _insert_codebase(conn)
@@ -303,3 +319,24 @@ def test_branch_from_working_path():
     assert archon_status._branch_from_working_path("C:\\Users\\dev\\repo\\main") == "main"
     assert archon_status._branch_from_working_path(None) is None
     assert archon_status._branch_from_working_path("") is None
+
+
+def test_branch_resolved_from_isolation_environments(tmp_path):
+    """Branch should come from isolation_environments.branch_name, not the dir name."""
+    conn, db_path = _create_db(tmp_path)
+    _insert_codebase(conn)
+    _insert_conversation(conn)
+    working = "/home/user/.archon/worktrees/odysseus/task-feat-archon-panel"
+    _insert_run(conn, working_path=working, last_activity_at=_ts(1))
+    conn.execute(
+        "INSERT INTO remote_agent_isolation_environments"
+        " (workflow_id, branch_name, working_path, status)"
+        " VALUES (?, ?, ?, ?)",
+        ("wf1", "archon/task-feat-archon-panel", working, "active"),
+    )
+    conn.commit()
+    conn.close()
+
+    result = archon_status.get_status(db_path)
+    run = result["active_runs"][0]
+    assert run["branch"] == "archon/task-feat-archon-panel"
