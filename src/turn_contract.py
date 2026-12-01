@@ -4659,7 +4659,7 @@ _PERSONAL_STORE_NOUNS = (
     r"memor(?:y|ies)|contacts?|skills?|sessions?|chats?|conversations?|"
     # French personal-store nouns
     r"courriels?|co?urriel|fichiers?|t[a\u00e2]ches?|calendrier|"
-    r"r[e\u00e9]unions?|rendez[- ]vous)"
+    r"r[e\u00e9]unions?|rendez[- ]vous|bo[i\u00ee]te\s+(?:de\s+)?r[e\u00e9]ception)"
 )
 _PERSONAL_STORE_SUBJECT = re.compile(
     rf"\b(?:my|our|mes|mon|ma|nos|notre)\b(?:\s+\w+){{0,2}}\s+{_PERSONAL_STORE_NOUNS}\b|"
@@ -4672,7 +4672,8 @@ _PERSONAL_STORE_SUBJECT = re.compile(
 
 _PERSONAL_STORE_FAMILY = (
     (("email", "emails", "mail", "mails", "inbox", "mailbox",
-      "courriel", "courriels", "courriel", "curriel"), "email"),
+      "courriel", "courriels", "curriel",
+      "bo\u00eete de r\u00e9ception", "boite de reception"), "email"),
     (("calendar", "calender", "event", "events", "appointment", "appointments",
       "meeting", "meetings", "agenda", "calendrier",
       "r\u00e9union", "r\u00e9unions", "reunion", "reunions",
