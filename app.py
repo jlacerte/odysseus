@@ -828,6 +828,10 @@ app.include_router(setup_preset_routes(preset_manager))
 from routes.diagnostics_routes import setup_diagnostics_routes
 app.include_router(setup_diagnostics_routes(rag_manager, rag_available, research_handler, memory_vector))
 
+# Archon status panel
+from routes.archon_routes import setup_archon_routes
+app.include_router(setup_archon_routes())
+
 # Cleanup
 from routes.cleanup.cleanup_routes import setup_cleanup_routes
 app.include_router(setup_cleanup_routes(session_manager))
@@ -1283,6 +1287,11 @@ async def _startup_event():
         _startup_tasks.append(start_bg_monitor())
     except Exception as _e:
         logger.warning("Failed to start background-job monitor: %s", _e)
+    try:
+        from src.archon_watcher import start_archon_watcher
+        _startup_tasks.append(asyncio.create_task(start_archon_watcher()))
+    except Exception as _e:
+        logger.warning("Failed to start Archon watcher: %s", _e)
     # MCP servers can be slow or blocked by local tooling. Connect them after
     # the web server is accepting traffic instead of delaying the whole UI.
     async def _startup_mcp_connections():

@@ -59,6 +59,7 @@ const PRECACHE = [
   '/static/css/15-notes.css?v=20261117settingssearch1',
   '/static/css/16-calendar.css?v=20261117settingssearch1',
   '/static/css/17-research.css?v=20261117settingssearch1',
+  '/static/css/18-archon.css?v=20261117settingssearch1',
   '/static/css/documents-gallery-editor.css?v=20261117settingssearch1',
   '/static/css/email-calendar-notes-tasks.css?v=20261117settingssearch1',
   '/static/css/cookbook-research-memory-settings.css?v=20261117settingssearch1',
