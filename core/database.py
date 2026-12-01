@@ -3293,6 +3293,7 @@ def _migrate_create_calendar_tasks_table():
     db_path = DATABASE_URL.replace("sqlite:///", "")
     if not os.path.exists(db_path):
         return
+    conn = None
     try:
         conn = sqlite3.connect(db_path)
         conn.execute("""CREATE TABLE IF NOT EXISTS calendar_tasks (
@@ -3338,9 +3339,11 @@ def _migrate_create_calendar_tasks_table():
         conn.execute("CREATE INDEX IF NOT EXISTS ix_caldav_deleted_tasks_owner ON caldav_deleted_tasks(owner)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_caldav_deleted_tasks_calendar_id ON caldav_deleted_tasks(calendar_id)")
         conn.commit()
-        conn.close()
     except Exception as e:
         logging.getLogger(__name__).warning(f"Calendar tasks migration failed: {e}")
+    finally:
+        if conn:
+            conn.close()
 
 
 def _migrate_add_caldav_sync_columns():

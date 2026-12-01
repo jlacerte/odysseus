@@ -117,3 +117,40 @@ def test_push_task_delete_absent_is_ok():
     result = push_task([cal], CAL_ID, _task(), delete=True)
     assert result["ok"]
     assert "already absent" in result.get("note", "")
+
+
+def test_build_task_ical_includes_categories():
+    ical = build_task_ical(_task(categories="Work,Personal"))
+    assert "CATEGORIES" in ical
+    assert "Work" in ical
+    assert "Personal" in ical
+
+
+def test_build_task_ical_single_category():
+    ical = build_task_ical(_task(categories="Work"))
+    assert "CATEGORIES" in ical
+    assert "Work" in ical
+
+
+def test_build_task_ical_priority():
+    ical = build_task_ical(_task(priority=1))
+    assert "PRIORITY:1" in ical
+
+
+def test_build_task_ical_no_priority_when_zero():
+    ical = build_task_ical(_task(priority=0))
+    assert "PRIORITY" not in ical
+
+
+def test_push_task_missing_uid_returns_error():
+    cal = FakeTaskCalendar(REMOTE_URL)
+    result = push_task([cal], CAL_ID, {"summary": "no uid"})
+    assert not result["ok"]
+    assert "uid is required" in result["error"]
+
+
+def test_push_task_no_matching_calendar_returns_error():
+    cal = FakeTaskCalendar(REMOTE_URL)
+    result = push_task([cal], "wrong-cal-id", _task())
+    assert not result["ok"]
+    assert "not found" in result["error"]

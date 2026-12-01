@@ -5,11 +5,11 @@ import json
 import re
 import uuid
 from datetime import datetime, date, timedelta, timezone
-from typing import Optional, List, Any
+from typing import Literal, Optional, List, Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File
-from pydantic import BaseModel
+from pydantic import BaseModel, conint
 from sqlalchemy import or_, and_
 from sqlalchemy.exc import IntegrityError
 from dateutil.rrule import rrulestr
@@ -279,11 +279,18 @@ async def _push_caldav_task_after_commit(owner: str, uid: str, action: str):
         if action in {"create", "update"}:
             db = SessionLocal()
             try:
-                task = _get_or_404_task(db, uid, owner)
-                task.caldav_sync_pending = action
-                db.commit()
+                task = (
+                    db.query(CalendarTask)
+                    .join(CalendarCal)
+                    .filter(CalendarTask.uid == uid, CalendarCal.owner == owner)
+                    .first()
+                )
+                if task:
+                    task.caldav_sync_pending = action
+                    db.commit()
             except Exception:
                 db.rollback()
+                logger.debug("Could not set caldav_sync_pending for task uid=%s", uid, exc_info=True)
             finally:
                 db.close()
 
@@ -342,14 +349,17 @@ class TaskCreate(BaseModel):
     categories: str = ""
 
 
+TASK_STATUS = Literal["needs-action", "in-process", "completed", "cancelled"]
+
+
 class TaskUpdate(BaseModel):
     summary: Optional[str] = None
     due: Optional[str] = None
     description: Optional[str] = None
-    status: Optional[str] = None
-    priority: Optional[int] = None
+    status: Optional[TASK_STATUS] = None
+    priority: Optional[conint(ge=0, le=9)] = None
     categories: Optional[str] = None
-    percent_complete: Optional[int] = None
+    percent_complete: Optional[conint(ge=0, le=100)] = None
 
 
 # ── Helpers ──

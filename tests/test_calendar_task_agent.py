@@ -30,12 +30,14 @@ def test_manage_calendar_delete_task_action():
 
 def test_agent_tool_selection_includes_task_keywords():
     source = Path("src/agent_loop.py").read_text(encoding="utf-8")
-    # "vtodo" and "to-do" should map to manage_calendar in the same tuple
+    # "vtodo", "to-do", "task", "tasks" should map to manage_calendar in the same tuple
     assert '"vtodo"' in source
     assert '"to-do"' in source
     # Find the line that contains both "vtodo" and "manage_calendar"
     for line in source.splitlines():
         if '"vtodo"' in line and '"manage_calendar"' in line:
+            assert '"task"' in line, '"task" keyword missing from calendar tool routing'
+            assert '"tasks"' in line, '"tasks" keyword missing from calendar tool routing'
             break
     else:
         raise AssertionError('"vtodo" and "manage_calendar" are not on the same line')

@@ -1,7 +1,7 @@
 """Calendar-domain tool implementations.
 
 Extracted from tool_implementations.py as part of slice 1 (#4082/#4071).
-Holds the manage_calendar tool (CalDAV-backed event CRUD).
+Holds the manage_calendar tool (CalDAV-backed event and task CRUD).
 ``src.tool_implementations`` re-exports these for backward compatibility.
 """
 import json

@@ -243,8 +243,10 @@ async function _fetchTasks() {
     if (res.ok) {
       const data = await res.json();
       _tasks = data.tasks || [];
+    } else {
+      console.error('Failed to fetch tasks:', res.status);
     }
-  } catch (e) { /* silent */ }
+  } catch (e) { console.error('Failed to fetch tasks:', e); _tasks = []; }
 }
 
 async function _toggleTaskComplete(uid, completed) {
@@ -254,7 +256,8 @@ async function _toggleTaskComplete(uid, completed) {
       : `${API_BASE}/api/calendar/tasks/${uid}/complete`;
     const res = await fetch(url, { method: 'POST', credentials: 'same-origin' });
     if (res.ok) { await _fetchTasks(); _render(); }
-  } catch (e) { /* silent */ }
+    else { console.error('Task toggle failed:', res.status); }
+  } catch (e) { console.error('Task toggle failed:', e); }
 }
 
 async function _createTaskFromPanel(summary, due) {
@@ -267,7 +270,8 @@ async function _createTaskFromPanel(summary, due) {
       body: JSON.stringify(body),
     });
     if (res.ok) { await _fetchTasks(); _render(); }
-  } catch (e) { /* silent */ }
+    else { console.error('Task create failed:', res.status); }
+  } catch (e) { console.error('Task create failed:', e); }
 }
 
 async function _deleteTaskFromPanel(uid) {
@@ -276,7 +280,8 @@ async function _deleteTaskFromPanel(uid) {
       method: 'DELETE', credentials: 'same-origin',
     });
     if (res.ok) { await _fetchTasks(); _render(); }
-  } catch (e) { /* silent */ }
+    else { console.error('Task delete failed:', res.status); }
+  } catch (e) { console.error('Task delete failed:', e); }
 }
 
 function _renderTaskPanel() {
