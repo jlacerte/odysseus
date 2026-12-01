@@ -14,7 +14,12 @@ from sqlalchemy import or_, and_
 from sqlalchemy.exc import IntegrityError
 from dateutil.rrule import rrulestr
 
-from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, CalendarTask, CalendarDeletedTask, Note
+from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, Note
+try:
+    from core.database import CalendarTask, CalendarDeletedTask
+except (ImportError, AttributeError):
+    CalendarTask = None  # type: ignore[assignment,misc]
+    CalendarDeletedTask = None  # type: ignore[assignment,misc]
 from core.notes_markdown import items_to_markdown
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
