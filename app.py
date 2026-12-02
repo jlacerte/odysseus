@@ -1477,6 +1477,21 @@ async def _startup_event():
 
     _startup_tasks.append(asyncio.create_task(_null_owner_sweep_loop()))
 
+    # Periodic CalDAV sync — pulls remote changes and retries pending pushes.
+    # Interval configurable via ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS (default 900 = 15 min).
+    # Set to 0 or "off" to disable.
+    _caldav_interval = os.environ.get("ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS", "900").strip()
+    if _caldav_interval not in ("0", "off", "false", "no", ""):
+        try:
+            _interval = int(_caldav_interval)
+        except ValueError:
+            _interval = 900
+        from src.caldav_sync import caldav_periodic_sync_loop
+        _startup_tasks.append(asyncio.create_task(caldav_periodic_sync_loop(_interval)))
+        logger.info("Periodic CalDAV sync enabled (interval=%ds)", _interval)
+    else:
+        logger.info("Periodic CalDAV sync disabled (ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS=%s)", _caldav_interval)
+
     # Skills Audit is scheduled per owner by TaskScheduler. Do not also start
     # an ownerless audit here: its sidecar results cannot be read back through
     # an authenticated owner's skill namespace, and its model activity can
