@@ -1057,3 +1057,42 @@ async def sync_caldav_direction(owner: str, direction: str = "pull") -> dict:
         "deleted": 0,
         "errors": [f"Unsupported CalDAV sync direction: {direction}"],
     }
+
+
+def _owners_with_caldav_accounts() -> list:
+    """Return distinct owners who have at least one CalDAV-sourced calendar."""
+    from core.database import SessionLocal, CalendarCal
+    db = None
+    try:
+        db = SessionLocal()
+        rows = (
+            db.query(CalendarCal.owner)
+            .filter(CalendarCal.source == "caldav", CalendarCal.owner.isnot(None))
+            .distinct()
+            .all()
+        )
+        return [r[0] for r in rows if r[0]]
+    finally:
+        if db:
+            db.close()
+
+
+async def caldav_periodic_sync_loop(interval_seconds: int = 900):
+    """Background loop that pulls remote CalDAV changes and retries pending pushes.
+
+    Runs for every owner with at least one configured CalDAV calendar.
+    No-ops gracefully when no accounts are configured for any owner.
+    Failures are logged, never crash the loop.
+    """
+    await asyncio.sleep(30)  # Let app finish startup
+    while True:
+        try:
+            owners = await asyncio.to_thread(_owners_with_caldav_accounts)
+            for owner in owners:
+                try:
+                    await sync_caldav_direction(owner, "both")
+                except Exception as exc:
+                    logger.warning("Periodic CalDAV sync failed for owner=%r: %s", owner, exc)
+        except Exception as exc:
+            logger.warning("Periodic CalDAV sync loop error: %s", exc, exc_info=True)
+        await asyncio.sleep(interval_seconds)

@@ -87,6 +87,12 @@ let _tasks = [];
 let _tasksOpen = false;
 let _showCompletedTasks = false;
 
+async function _handleTasksToggle() {
+  _tasksOpen = !_tasksOpen;
+  if (_tasksOpen) await _fetchTasks();
+  _render();
+}
+
 // (Single undo stack lives at `_calUndoStack` further below; this used to
 // hold a one-deep `_lastUndo` which has been collapsed into that stack.)
 
@@ -1093,16 +1099,15 @@ function _render() {
     const existing = calBody.querySelector('.cal-task-panel');
     if (!existing) {
       calBody.insertAdjacentHTML('beforeend', _renderTaskPanel());
+      _bindTaskPanelEvents();
     }
-    _bindTaskPanelEvents();
   }
-  // Wire tasks toggle button
+  // Wire tasks toggle button (guard against re-attachment across renders)
   const tasksBtn = document.getElementById('cal-tasks-toggle');
-  if (tasksBtn) tasksBtn.addEventListener('click', async () => {
-    _tasksOpen = !_tasksOpen;
-    if (_tasksOpen) await _fetchTasks();
-    _render();
-  });
+  if (tasksBtn && !tasksBtn._tasksToggleBound) {
+    tasksBtn.addEventListener('click', _handleTasksToggle);
+    tasksBtn._tasksToggleBound = true;
+  }
   // Prefetch adjacent in background after a short delay
   setTimeout(() => _prefetchAdjacent(), 200);
   _updateToolbarClock();
