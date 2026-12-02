@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'odysseus-v1165-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1166-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -59,7 +59,7 @@ const PRECACHE = [
   '/static/css/15-notes.css?v=20261117settingssearch1',
   '/static/css/16-calendar.css?v=20261117settingssearch1',
   '/static/css/17-research.css?v=20261117settingssearch1',
-  '/static/css/18-archon.css?v=20261117settingssearch1',
+  '/static/css/18-archon.css?v=20261201archonpr1',
   '/static/css/documents-gallery-editor.css?v=20261117settingssearch1',
   '/static/css/email-calendar-notes-tasks.css?v=20261117settingssearch1',
   '/static/css/cookbook-research-memory-settings.css?v=20261117settingssearch1',

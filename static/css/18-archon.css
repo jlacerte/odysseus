@@ -176,7 +176,29 @@
   background: var(--color-error, #f44);
   --notif-glow: var(--color-error, #f44);
 }
+.archon-notif-dot.archon-notif-review {
+  background: var(--color-warning, #ff9800);
+  --notif-glow: var(--color-warning, #ff9800);
+}
 .archon-notif-active svg { opacity: 1 !important; }
+
+/* PR status line */
+.archon-pr-line {
+  display: block;
+  font-size: 11px;
+  padding: 2px 0 2px 16px;
+  text-decoration: none;
+  color: var(--text);
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+.archon-pr-line:hover { opacity: 1; }
+.archon-pr-icon { font-family: monospace; font-size: 11px; }
+.archon-pr-icon.running { color: var(--color-warning, #ff9800); }
+.archon-pr-icon.passed { color: var(--color-success, #4caf50); }
+.archon-pr-icon.failed { color: var(--color-error, #f44); }
+.archon-pr-line.pr-merged { opacity: 0.4; }
+.archon-pr-line.pr-closed { opacity: 0.4; }
 
 /* Empty / error states */
 .archon-empty {

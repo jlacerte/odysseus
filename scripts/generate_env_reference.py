@@ -425,6 +425,12 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Path to the Archon SQLite database used by the admin status panel. "
         "Defaults to ~/.archon/archon.db.",
     ),
+    "ODYSSEUS_GITHUB_TOKEN": (
+        "Integrations (Claude, Codex)", USER,
+        "Optional GitHub personal access token for the Archon PR status panel. "
+        "Raises the API rate limit from 60 to 5000 requests per hour. "
+        "Required for private repositories. Never logged or returned in responses.",
+    ),
     "ODYSSEUS_INTERNAL_BASE": (
         "Auth and internal API", USER,
         "Base URL the in-app tool layer uses for loopback HTTP calls. Set it when "

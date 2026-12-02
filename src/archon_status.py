@@ -227,6 +227,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
         " r.user_message, r.status, r.started_at, r.completed_at,"
         " r.last_activity_at, r.working_path,"
         " c.name AS codebase_name,"
+        " c.repository_url AS repository_url,"
         " conv.title AS conv_title"
         " FROM remote_agent_workflow_runs r"
         " LEFT JOIN remote_agent_codebases c ON r.codebase_id = c.id"
@@ -277,6 +278,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
             "last_activity_at": row["last_activity_at"],
             "last_action": last_act,
             "is_stale": is_stale,
+            "repository_url": row["repository_url"],
         }
         active_runs.append(run_dict)
 
@@ -286,6 +288,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
         " r.user_message, r.status, r.started_at, r.completed_at,"
         " r.last_activity_at, r.working_path,"
         " c.name AS codebase_name,"
+        " c.repository_url AS repository_url,"
         " conv.title AS conv_title"
         " FROM remote_agent_workflow_runs r"
         " LEFT JOIN remote_agent_codebases c ON r.codebase_id = c.id"
@@ -314,6 +317,7 @@ def _query_status(conn: sqlite3.Connection) -> Dict[str, Any]:
             "branch": _resolve_branch(conn, row["working_path"]),
             "completed_at": row["completed_at"],
             "duration_seconds": duration_sec,
+            "repository_url": row["repository_url"],
         })
 
     global_status = "active" if has_active else "idle"

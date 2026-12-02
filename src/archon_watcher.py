@@ -18,6 +18,7 @@ import tempfile
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Set
 
+from src import archon_pr_status
 from src import archon_status
 from src.constants import ARCHON_WATCHER_STATE_FILE, DATA_DIR
 
@@ -84,6 +85,7 @@ _DEFAULT_STATE: Dict[str, Any] = {
     "seen_completions": [],
     "seen_failures": [],
     "seen_silent": [],
+    "seen_pr_states": {},
     "pending_badge": None,
     "last_poll_at": None,
     "known_running": [],
@@ -99,7 +101,12 @@ def load_state(state_path: Optional[str] = None) -> Dict[str, Any]:
             return copy.deepcopy(_DEFAULT_STATE)
         for key, default in _DEFAULT_STATE.items():
             if key not in data:
-                data[key] = default if not isinstance(default, list) else list(default)
+                if isinstance(default, list):
+                    data[key] = list(default)
+                elif isinstance(default, dict):
+                    data[key] = dict(default)
+                else:
+                    data[key] = default
         return data
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return copy.deepcopy(_DEFAULT_STATE)
@@ -229,9 +236,46 @@ def poll_once(db_path: Optional[str] = None,
     finished_ids = known_running - current_running_ids
     known_running -= finished_ids
 
+    # Poll PR/CI status for recent completed runs
+    seen_pr_states: Dict[str, str] = state.get("seen_pr_states", {})
+    try:
+        all_runs = status.get("active_runs", []) + status.get("recent_runs", [])
+        pr_statuses = archon_pr_status.get_pr_statuses(all_runs)
+        for rid, pr_info in pr_statuses.items():
+            checks_state = pr_info.get("checks_state", "unknown")
+            pr_state = pr_info.get("pr_state", "open")
+            combined = f"{pr_state}:{checks_state}"
+            prev = seen_pr_states.get(rid)
+            if prev != combined:
+                seen_pr_states[rid] = combined
+                # Find the run for logging context
+                run_ctx = next((r for r in all_runs if r.get("id") == rid), {})
+                if checks_state == "passed":
+                    _log_activity(logging.INFO, "PR checks passed",
+                                  run_id=rid, project=run_ctx.get("codebase_name", ""),
+                                  title=run_ctx.get("title", ""))
+                    if new_badge is None or new_badge == "success":
+                        new_badge = "review_ready"
+                elif checks_state == "failed":
+                    _log_activity(logging.WARNING, "PR checks failed",
+                                  run_id=rid, project=run_ctx.get("codebase_name", ""),
+                                  title=run_ctx.get("title", ""))
+                    new_badge = "error"
+                elif checks_state == "running" and prev is None:
+                    _log_activity(logging.INFO, "PR checks started",
+                                  run_id=rid, project=run_ctx.get("codebase_name", ""),
+                                  title=run_ctx.get("title", ""))
+                if pr_state == "merged" and (prev is None or not prev.startswith("merged:")):
+                    _log_activity(logging.INFO, "PR merged",
+                                  run_id=rid, project=run_ctx.get("codebase_name", ""),
+                                  title=run_ctx.get("title", ""))
+    except Exception as e:
+        logger.warning("PR status poll error: %s", e)
+
     state["seen_completions"] = list(seen_completions)[-_MAX_SEEN:]
     state["seen_failures"] = list(seen_failures)[-_MAX_SEEN:]
     state["seen_silent"] = list(seen_silent)[-_MAX_SEEN:]
+    state["seen_pr_states"] = seen_pr_states
     state["known_running"] = list(known_running)
     state["pending_badge"] = new_badge
 

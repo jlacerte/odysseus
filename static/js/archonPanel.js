@@ -9,6 +9,7 @@ let _panelOpen = false;
 let _statusTimer = null;
 let _badgeTimer = null;
 let _logView = null; // { runId } when viewing a log
+let _prStatuses = {};
 
 // ---------------------------------------------------------------------------
 // Admin visibility
@@ -31,9 +32,13 @@ async function _initAdminVisibility() {
 // Badge (mirrors cookbookRunning.js pattern)
 // ---------------------------------------------------------------------------
 
-function _showArchonNotif(isError = false) {
+function _showArchonNotif(isError = false, isReview = false) {
   const dot = document.getElementById('archon-notif-dot');
-  if (dot) { dot.style.display = ''; dot.classList.toggle('archon-notif-error', isError); }
+  if (dot) {
+    dot.style.display = '';
+    dot.classList.toggle('archon-notif-error', isError);
+    dot.classList.toggle('archon-notif-review', isReview);
+  }
   const btn = document.getElementById('tool-archon-btn');
   if (btn) { btn.style.opacity = '1'; btn.classList.add('archon-notif-active'); }
   const railBtn = document.getElementById('rail-archon');
@@ -77,6 +82,7 @@ async function _pollBadge() {
     if (!r.ok) return;
     const d = await r.json();
     if (d.pending_badge === 'error') _showArchonNotif(true);
+    else if (d.pending_badge === 'review_ready') _showArchonNotif(false, true);
     else if (d.pending_badge === 'success') _showArchonNotif(false);
   } catch (_) { /* ignore */ }
 }
@@ -177,6 +183,14 @@ async function _fetchStatus() {
     const r = await fetch('/api/archon/status', { credentials: 'same-origin' });
     if (!r.ok) return;
     const d = await r.json();
+    // Fetch PR statuses in parallel (best effort)
+    try {
+      const pr = await fetch('/api/archon/pr-status', { credentials: 'same-origin' });
+      if (pr.ok) {
+        const pd = await pr.json();
+        _prStatuses = (pd && pd.pr_statuses) || {};
+      }
+    } catch (_e) { /* PR status fetch is optional */ }
     _renderStatus(d);
   } catch (_) { /* ignore */ }
 }
@@ -263,6 +277,9 @@ function _renderRunCard(run) {
     card.appendChild(_text('div', actText, 'archon-run-action'));
   }
 
+  const prLine = _renderPrLine(run);
+  if (prLine) card.appendChild(prLine);
+
   return card;
 }
 
@@ -281,7 +298,60 @@ function _renderRecentItem(run) {
   const timeStr = _relativeTime(run.completed_at) + (run.duration_seconds != null ? ' \u00B7 ' + _duration(run.duration_seconds) : '');
   item.appendChild(_text('span', timeStr, 'archon-recent-time'));
 
+  const prLine = _renderPrLine(run);
+  if (prLine) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'archon-recent-item';
+    wrapper.appendChild(item);
+    wrapper.appendChild(prLine);
+    return wrapper;
+  }
+
   return item;
+}
+
+// ---------------------------------------------------------------------------
+// PR status line
+// ---------------------------------------------------------------------------
+
+function _renderPrLine(run) {
+  const pr = _prStatuses[run.id];
+  if (!pr) return null;
+  const line = document.createElement('a');
+  line.className = 'archon-pr-line';
+  line.href = pr.pr_url;
+  line.target = '_blank';
+  line.rel = 'noopener';
+  line.onclick = function(e) { e.stopPropagation(); };
+
+  const prState = pr.pr_state;
+  var text;
+  var iconText;
+  var iconCls;
+  if (prState === 'merged') {
+    iconText = '[--]'; iconCls = 'unknown';
+    text = 'PR #' + pr.pr_number + ' merged';
+    line.classList.add('pr-merged');
+  } else if (prState === 'closed') {
+    iconText = '[--]'; iconCls = 'unknown';
+    text = 'PR #' + pr.pr_number + ' closed';
+    line.classList.add('pr-closed');
+  } else if (pr.checks_state === 'passed') {
+    iconText = '[ok]'; iconCls = 'passed';
+    text = 'PR #' + pr.pr_number + ' checks passed - ready for review';
+    line.classList.add('pr-passed');
+  } else if (pr.checks_state === 'failed') {
+    iconText = '[x]'; iconCls = 'failed';
+    text = 'PR #' + pr.pr_number + ' checks failed (' + (pr.checks_total - pr.checks_passed) + ')';
+    line.classList.add('pr-failed');
+  } else {
+    iconText = '[~]'; iconCls = 'running';
+    text = 'PR #' + pr.pr_number + ' checks running (' + pr.checks_passed + '/' + pr.checks_total + ')';
+    line.classList.add('pr-running');
+  }
+  line.appendChild(_text('span', iconText + ' ', 'archon-pr-icon ' + iconCls));
+  line.appendChild(document.createTextNode(text));
+  return line;
 }
 
 // ---------------------------------------------------------------------------
