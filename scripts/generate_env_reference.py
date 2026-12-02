@@ -679,6 +679,12 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Security-relevant. Truthy lets CalDAV sync reach private and link-local "
         "addresses. Off by default; this is an SSRF guard.",
     ),
+    "ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS": (
+        "Calendar, notes and single-user mode", USER,
+        "Interval in seconds between automatic CalDAV background syncs "
+        "(pull remote changes and retry pending pushes). "
+        "Default 900 (15 min). Set to 0 or 'off' to disable.",
+    ),
 
     # -- Upload and media limits -------------------------------------------
     "ODYSSEUS_CHAT_UPLOAD_MAX_BYTES": (
