@@ -93,6 +93,17 @@ async function _handleTasksToggle() {
   _render();
 }
 
+function _injectTaskPanel() {
+  if (!_tasksOpen) return;
+  const calBody = document.getElementById('cal-body');
+  if (!calBody) return;
+  const existing = calBody.querySelector('.cal-task-panel');
+  if (!existing) {
+    calBody.insertAdjacentHTML('beforeend', _renderTaskPanel());
+    _bindTaskPanelEvents();
+  }
+}
+
 // (Single undo stack lives at `_calUndoStack` further below; this used to
 // hold a one-deep `_lastUndo` which has been collapsed into that stack.)
 
@@ -1093,21 +1104,6 @@ function _render() {
   else if (_view === 'year') _renderYear();
   else if (_view === 'week') _renderWeek();
   else _renderMonth();
-  // Task panel — injected after the view renders
-  const calBody = document.getElementById('cal-body');
-  if (calBody && _tasksOpen) {
-    const existing = calBody.querySelector('.cal-task-panel');
-    if (!existing) {
-      calBody.insertAdjacentHTML('beforeend', _renderTaskPanel());
-      _bindTaskPanelEvents();
-    }
-  }
-  // Wire tasks toggle button (guard against re-attachment across renders)
-  const tasksBtn = document.getElementById('cal-tasks-toggle');
-  if (tasksBtn && !tasksBtn._tasksToggleBound) {
-    tasksBtn.addEventListener('click', _handleTasksToggle);
-    tasksBtn._tasksToggleBound = true;
-  }
   // Prefetch adjacent in background after a short delay
   setTimeout(() => _prefetchAdjacent(), 200);
   _updateToolbarClock();
@@ -1380,6 +1376,7 @@ async function _renderMonth() {
     _scrollToSelectedDayOnRender = false;
     _scrollSelectedDayIntoView(body);
   }
+  _injectTaskPanel();
   _wireAll(body);
   _updateBadge();
   _applyPendingEventHighlight(body);
@@ -1841,6 +1838,7 @@ async function _renderWeek() {
   // would destroy the focused input + drop the keyboard) and defer until blur.
   if (_qaTyping()) { _renderPending = true; return; }
   body.innerHTML = h;
+  _injectTaskPanel();
   _wireAll(body);
   _layoutCrowdedWeekHover(body);
   _paintSelectedWeekSlot(body);
@@ -2312,6 +2310,7 @@ async function _renderAgenda() {
   // would destroy the focused input + drop the keyboard) and defer until blur.
   if (_qaTyping()) { _renderPending = true; return; }
   body.innerHTML = h;
+  _injectTaskPanel();
   _wireAll(body);
   _wireQuickDelete(body);
   body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
@@ -2377,6 +2376,7 @@ async function _renderSearch() {
   // would destroy the focused input + drop the keyboard) and defer until blur.
   if (_qaTyping()) { _renderPending = true; return; }
   body.innerHTML = h;
+  _injectTaskPanel();
   _wireAll(body);
   _wireQuickDelete(body);
   body.querySelectorAll('.cal-agenda-event').forEach(el => el.addEventListener('click', (e) => {
@@ -2429,6 +2429,7 @@ async function _renderYear() {
   // would destroy the focused input + drop the keyboard) and defer until blur.
   if (_qaTyping()) { _renderPending = true; return; }
   body.innerHTML = h;
+  _injectTaskPanel();
   _wireAll(body);
   // Month box click → jump to month view (but not when clicking a specific day)
   body.querySelectorAll('.cal-year-month').forEach(el => {
@@ -3146,6 +3147,13 @@ function _wireAll(body) {
       uiModule.showToast?.('Moved', { duration: 4000, action: 'Undo', actionHint: 'Ctrl+Z', onAction: _popAndRunCalUndo });
     });
   });
+
+  // Tasks toggle button
+  const tasksBtn = document.getElementById('cal-tasks-toggle');
+  if (tasksBtn && !tasksBtn._tasksToggleBound) {
+    tasksBtn.addEventListener('click', _handleTasksToggle);
+    tasksBtn._tasksToggleBound = true;
+  }
 }
 
 // ── Undo stack (calendar) ──
