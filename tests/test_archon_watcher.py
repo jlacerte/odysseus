@@ -245,6 +245,71 @@ def test_activity_log_written(tmp_path, monkeypatch):
     archon_watcher._activity_logger = None
 
 
+def test_pr_checks_passed_triggers_review_ready_badge(tmp_path, monkeypatch):
+    from src import archon_pr_status
+
+    conn, db_path = _create_db(tmp_path)
+    _insert_run(conn, run_id="run-pr", status="completed",
+                completed_at=_ts(5), last_activity_at=_ts(5))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(archon_pr_status, "get_pr_statuses", lambda runs: {
+        "run-pr": {"checks_state": "passed", "pr_state": "open", "pr_number": 42},
+    })
+
+    state_path = str(tmp_path / "state.json")
+    archon_watcher.poll_once(db_path, state_path)  # first start
+    state = archon_watcher.poll_once(db_path, state_path)
+    assert state["pending_badge"] == "review_ready"
+    assert state["seen_pr_states"]["run-pr"] == "open:passed"
+
+
+def test_pr_checks_failed_overrides_review_ready(tmp_path, monkeypatch):
+    from src import archon_pr_status
+
+    conn, db_path = _create_db(tmp_path)
+    _insert_run(conn, run_id="run-ok", status="completed",
+                completed_at=_ts(5), last_activity_at=_ts(5))
+    _insert_run(conn, run_id="run-bad", status="completed",
+                completed_at=_ts(3), last_activity_at=_ts(3))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(archon_pr_status, "get_pr_statuses", lambda runs: {
+        "run-ok": {"checks_state": "passed", "pr_state": "open", "pr_number": 1},
+        "run-bad": {"checks_state": "failed", "pr_state": "open", "pr_number": 2},
+    })
+
+    state_path = str(tmp_path / "state.json")
+    archon_watcher.poll_once(db_path, state_path)
+    state = archon_watcher.poll_once(db_path, state_path)
+    assert state["pending_badge"] == "error"
+
+
+def test_pr_state_dedup_no_re_trigger(tmp_path, monkeypatch):
+    from src import archon_pr_status
+
+    conn, db_path = _create_db(tmp_path)
+    _insert_run(conn, run_id="run-dup", status="completed",
+                completed_at=_ts(5), last_activity_at=_ts(5))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(archon_pr_status, "get_pr_statuses", lambda runs: {
+        "run-dup": {"checks_state": "passed", "pr_state": "open", "pr_number": 10},
+    })
+
+    state_path = str(tmp_path / "state.json")
+    archon_watcher.poll_once(db_path, state_path)
+    archon_watcher.poll_once(db_path, state_path)
+    archon_watcher.clear_badge(state_path)
+
+    # Third poll: same state, should NOT re-trigger badge
+    state = archon_watcher.poll_once(db_path, state_path)
+    assert state["pending_badge"] is None
+
+
 def test_state_persistence(tmp_path):
     state_path = str(tmp_path / "state.json")
     state = {
@@ -260,3 +325,9 @@ def test_state_persistence(tmp_path):
     assert loaded["seen_completions"] == ["r1", "r2"]
     assert loaded["pending_badge"] == "success"
     assert loaded["known_running"] == ["r4"]
+
+    # Verify seen_pr_states round-trips correctly
+    state["seen_pr_states"] = {"run-1": "open:passed"}
+    archon_watcher.save_state(state_path, state)
+    loaded2 = archon_watcher.load_state(state_path)
+    assert loaded2["seen_pr_states"] == {"run-1": "open:passed"}

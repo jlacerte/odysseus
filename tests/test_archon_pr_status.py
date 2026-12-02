@@ -347,6 +347,28 @@ def test_batch_skips_no_branch(monkeypatch):
     assert result == {}
 
 
+def test_pr_closed_not_merged(monkeypatch):
+    def mock_get(url, token=None):
+        if "/pulls?" in url:
+            return [_make_pr(state="closed", merged_at=None)]
+        if "/check-runs?" in url:
+            return _make_check_runs([("build", "success")])
+        if "/status" in url:
+            return _make_combined_status([])
+        return None
+
+    monkeypatch.setattr(archon_pr_status, "_github_get", mock_get)
+    result = archon_pr_status.get_pr_status("owner/repo", "feat-branch")
+
+    assert result["pr_state"] == "closed"
+
+
+@pytest.mark.parametrize("url", [None, "", "   "])
+def test_parse_owner_repo_empty_inputs(url):
+    result = archon_pr_status._parse_owner_repo(url or "")
+    assert result is None
+
+
 def test_checks_unknown_when_no_checks(monkeypatch):
     def mock_get(url, token=None):
         if "/pulls?" in url:

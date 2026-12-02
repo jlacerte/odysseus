@@ -131,6 +131,12 @@
   font-size: 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
 }
+.archon-recent-item-wrap {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+.archon-recent-item-wrap > .archon-recent-item {
+  border-bottom: none;
+}
 .archon-recent-status {
   flex-shrink: 0;
   font-family: monospace;

@@ -209,8 +209,8 @@ def get_pr_statuses(runs: List[dict]) -> Dict[str, dict]:
                 ts = parse_ts(completed_at)
                 if ts and ts.timestamp() < seven_days_ago:
                     continue
-            except Exception:
-                pass
+            except (ValueError, TypeError, OverflowError):
+                pass  # bad timestamp format -- include the run
 
         parsed = _parse_owner_repo(repo_url)
         if not parsed:

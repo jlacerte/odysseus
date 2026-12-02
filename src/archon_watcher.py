@@ -236,10 +236,10 @@ def poll_once(db_path: Optional[str] = None,
     finished_ids = known_running - current_running_ids
     known_running -= finished_ids
 
-    # Poll PR/CI status for recent completed runs
+    # Poll PR/CI status for active and recent runs
     seen_pr_states: Dict[str, str] = state.get("seen_pr_states", {})
+    all_runs = status.get("active_runs", []) + status.get("recent_runs", [])
     try:
-        all_runs = status.get("active_runs", []) + status.get("recent_runs", [])
         pr_statuses = archon_pr_status.get_pr_statuses(all_runs)
         for rid, pr_info in pr_statuses.items():
             checks_state = pr_info.get("checks_state", "unknown")
@@ -270,11 +270,13 @@ def poll_once(db_path: Optional[str] = None,
                                   run_id=rid, project=run_ctx.get("codebase_name", ""),
                                   title=run_ctx.get("title", ""))
     except Exception as e:
-        logger.warning("PR status poll error: %s", e)
+        logger.warning("PR status poll error: %s", e, exc_info=True)
 
     state["seen_completions"] = list(seen_completions)[-_MAX_SEEN:]
     state["seen_failures"] = list(seen_failures)[-_MAX_SEEN:]
     state["seen_silent"] = list(seen_silent)[-_MAX_SEEN:]
+    active_run_ids = {r.get("id") for r in all_runs if r.get("id")}
+    seen_pr_states = {k: v for k, v in seen_pr_states.items() if k in active_run_ids}
     state["seen_pr_states"] = seen_pr_states
     state["known_running"] = list(known_running)
     state["pending_badge"] = new_badge

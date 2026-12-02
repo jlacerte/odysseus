@@ -183,7 +183,7 @@ async function _fetchStatus() {
     const r = await fetch('/api/archon/status', { credentials: 'same-origin' });
     if (!r.ok) return;
     const d = await r.json();
-    // Fetch PR statuses in parallel (best effort)
+    // Fetch PR statuses (best effort, non-blocking on failure)
     try {
       const pr = await fetch('/api/archon/pr-status', { credentials: 'same-origin' });
       if (pr.ok) {
@@ -301,7 +301,7 @@ function _renderRecentItem(run) {
   const prLine = _renderPrLine(run);
   if (prLine) {
     const wrapper = document.createElement('div');
-    wrapper.className = 'archon-recent-item';
+    wrapper.className = 'archon-recent-item-wrap';
     wrapper.appendChild(item);
     wrapper.appendChild(prLine);
     return wrapper;
@@ -325,9 +325,9 @@ function _renderPrLine(run) {
   line.onclick = function(e) { e.stopPropagation(); };
 
   const prState = pr.pr_state;
-  var text;
-  var iconText;
-  var iconCls;
+  let text;
+  let iconText;
+  let iconCls;
   if (prState === 'merged') {
     iconText = '[--]'; iconCls = 'unknown';
     text = 'PR #' + pr.pr_number + ' merged';
