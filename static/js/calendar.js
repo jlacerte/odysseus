@@ -93,6 +93,7 @@ async function _handleTasksToggle() {
   _render();
 }
 
+// Called from each async view renderer (not _render) to avoid race with body.innerHTML swap.
 function _injectTaskPanel() {
   if (!_tasksOpen) return;
   const calBody = document.getElementById('cal-body');
