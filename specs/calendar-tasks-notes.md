@@ -43,7 +43,8 @@ Runtime behavior:
   database, and remote-write failure paths;
 - sync direction can be pull, push, or both, and pending local writeback rows are included even before remote href metadata exists;
 - ICS import is per-owner, capped, creates fresh local IDs in the target import calendar, and preserves zero-duration events as visible imported rows rather than dropping them as empty ranges;
-- writeback is best-effort and local SQLite remains source of truth when remote writes fail.
+- writeback is best-effort and local SQLite remains source of truth when remote writes fail;
+- periodic background sync (`caldav_periodic_sync_loop`) runs pull+push for every owner with a CalDAV account at a configurable interval (`ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS`, default 900s / 15 min, set to 0 or "off" to disable). The loop waits 30s after startup, never crashes on per-owner failures, and no-ops when no owners have CalDAV accounts.
 
 Calendar credentials are encrypted at rest and are not returned to clients. CalDAV URL validation rejects unsafe schemes, credentials, fragments, localhost names, bad ports, unsafe IP literals, and hostnames resolving to disallowed addresses, with `ODYSSEUS_ALLOW_PRIVATE_CALDAV=1` as the explicit private-IP escape hatch. CalDAV sync/writeback clients disable redirects so credentials are not followed to another origin. The connection-test client keeps proxy/environment trust disabled but explicitly loads an operator `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` when the file exists so private/self-signed deployments use the same CA trust intent as real sync.
 
@@ -297,6 +298,7 @@ Natural-language date parsing and timezone behavior are compatibility-sensitive 
 ## Degraded And Optional Behavior
 
 - CalDAV sync no-ops with shaped errors when unconfigured, invalid, offline, or missing the optional `caldav` dependency.
+- Periodic CalDAV sync disables cleanly when `ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS` is 0, "off", "false", "no", or empty, or when no owners have CalDAV-sourced calendars.
 - CalDAV writeback failures are non-fatal to local calendar writes and are mostly visible through logs.
 - Missing or invalid `croniter` rejects cron schedules or yields no next run.
 - Missing timezone support falls back to UTC or legacy behavior.

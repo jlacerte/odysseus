@@ -1483,8 +1483,12 @@ async def _startup_event():
     _caldav_interval = os.environ.get("ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS", "900").strip()
     if _caldav_interval not in ("0", "off", "false", "no", ""):
         try:
-            _interval = int(_caldav_interval)
+            _interval = max(int(_caldav_interval), 60)
         except ValueError:
+            logger.warning(
+                "Invalid ODYSSEUS_CALDAV_SYNC_INTERVAL_SECONDS=%r, falling back to 900s",
+                _caldav_interval,
+            )
             _interval = 900
         from src.caldav_sync import caldav_periodic_sync_loop
         _startup_tasks.append(asyncio.create_task(caldav_periodic_sync_loop(_interval)))
