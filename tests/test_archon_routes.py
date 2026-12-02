@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 
 import pytest
 
-from src import archon_status, archon_watcher
+from src import archon_pr_status, archon_status, archon_watcher
 
 
 # ---------------------------------------------------------------------------
@@ -208,3 +208,33 @@ def test_missing_db_returns_not_found_status(archon_routes, tmp_path, monkeypatc
     result = asyncio.run(get_status(_AdminRequest()))
     assert result["status"] == "success"
     assert result["global_status"] == "not_found"
+
+
+def test_pr_status_requires_admin(archon_routes):
+    endpoint_fn, http_exc = archon_routes
+    get_pr_status = endpoint_fn("/api/archon/pr-status")
+
+    with pytest.raises(http_exc) as exc:
+        asyncio.run(get_pr_status(_NonAdminRequest()))
+    assert exc.value.status_code == 403
+
+
+def test_pr_status_returns_data(archon_routes, tmp_path, monkeypatch):
+    endpoint_fn, _ = archon_routes
+
+    db_path = str(tmp_path / "archon.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_SCHEMA)
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(archon_status, "get_archon_db_path", lambda: db_path)
+    monkeypatch.setattr(archon_pr_status, "get_pr_statuses", lambda runs: {
+        "run-1": {"pr_number": 7, "checks_state": "passed"},
+    })
+
+    get_pr_status = endpoint_fn("/api/archon/pr-status")
+    result = asyncio.run(get_pr_status(_AdminRequest()))
+    assert result["status"] == "success"
+    assert "pr_statuses" in result
+    assert result["pr_statuses"]["run-1"]["pr_number"] == 7

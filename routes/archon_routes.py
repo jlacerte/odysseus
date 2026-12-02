@@ -1,4 +1,4 @@
-"""Archon status routes -- /api/archon/status, /api/archon/log/{run_id}, /api/archon/badge, /api/archon/badge/clear."""
+"""Archon status routes -- /api/archon/status, /api/archon/pr-status, /api/archon/log/{run_id}, /api/archon/badge, /api/archon/badge/clear."""
 
 import logging
 from typing import Any, Dict
@@ -6,6 +6,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Request
 
 from core.middleware import require_admin
+from src import archon_pr_status
 from src import archon_status
 from src import archon_watcher
 
@@ -25,6 +26,20 @@ def setup_archon_routes() -> APIRouter:
             raise
         except Exception as e:
             logger.error("Archon status error: %s", e)
+            return {"status": "error", "error": str(e)}
+
+    @router.get("/api/archon/pr-status")
+    async def get_archon_pr_status(request: Request) -> Dict[str, Any]:
+        require_admin(request)
+        try:
+            status_data = archon_status.get_status()
+            all_runs = status_data.get("active_runs", []) + status_data.get("recent_runs", [])
+            pr_statuses = archon_pr_status.get_pr_statuses(all_runs)
+            return {"status": "success", "pr_statuses": pr_statuses}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Archon PR status error: %s", e)
             return {"status": "error", "error": str(e)}
 
     @router.get("/api/archon/log/{run_id}")
