@@ -4813,7 +4813,7 @@ def setup_chat_routes(
                     if _tool_intent and _tool_intent.needs_tools:
                         _typed_forced_tools = {
                             "calendar": {"manage_calendar"},
-                            "notes": {"manage_notes", "manage_tasks"},
+                            "notes": {"manage_notes", "manage_tasks", "manage_calendar"},
                         }.get(_tool_intent.category, set())
                         if _typed_forced_tools:
                             if _forced_tools is None:

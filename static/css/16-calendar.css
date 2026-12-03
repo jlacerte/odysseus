@@ -1230,6 +1230,11 @@
 .cal-task-input:focus { outline: none; border-color: var(--accent); }
 .cal-task-input:first-child { flex: 1; }
 .cal-task-due-input { width: 110px; }
+.cal-task-list-select {
+  max-width: 130px;
+  appearance: auto;
+  cursor: pointer;
+}
 .cal-task-add-btn {
   background: var(--accent);
   color: #fff;

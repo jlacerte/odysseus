@@ -133,6 +133,17 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("calendar", "calendar agenda question", r"\bwhat(?:'s| is)\s+on\s+(?:my\s+)?calendar\b"),
         ("calendar", "next calendar item question", r"\bwhen\s+(?:is|are)\s+(?:my\s+)?next\s+(?:event|meeting|appointment|class)\b"),
 
+        # Calendar task (VTODO) creation — "add a task to my Tasks list",
+        # "ajoute une tache dans ma liste", "add a to-do to my calendar".
+        # These must appear BEFORE the notes block so they win over the
+        # generic "add a task" -> notes path.
+        ("calendar", "calendar task create request",
+         rf"{_PLEASE}(?:add|create|ajoute[rz]?|cr[e\u00e9]e[rz]?)\s+.{{0,80}}\b(?:to-?do|t[a\u00e2]che|task)\b.{{0,80}}\b(?:calendar|CalDAV|Nextcloud|cal|liste?\b.{{0,40}}(?:Tasks?|t[a\u00e2]ches?))\b"),
+        ("calendar", "calendar task list request",
+         rf"{_PLEASE}(?:add|create|ajoute[rz]?|cr[e\u00e9]e[rz]?)\s+.{{0,80}}\b(?:to-?do|t[a\u00e2]che|task)\b.{{0,80}}\b(?:to|dans|in|into|on)\s+(?:my\s+|ma\s+|mon\s+|la\s+|le\s+)?(?:task\s+list|liste?\s+(?:de\s+)?t[a\u00e2]ches?|Tasks?)\b"),
+        ("calendar", "french calendar task request",
+         rf"{_PLEASE}(?:ajoute[rz]?|cr[e\u00e9]e[rz]?)\s+(?:une?\s+)?(?:t[a\u00e2]che|to-?do)\b"),
+
         # Notes, todos, checklists, and reminders.
         ("notes", "reminder request", r"\bremind\s+me\b"),
         ("notes", "assistant note/todo action request", rf"{_ACTION_QUESTION}(?:add|create|make|take|jot|write\s+down|set)\b.{{0,120}}\b(?:note|todo|task|checklist|reminder)\b"),
