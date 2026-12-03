@@ -424,8 +424,19 @@ def test_web_toggle_preserves_typed_calendar_and_notes_tools():
     source = _CHAT_ROUTES.read_text(encoding="utf-8")
 
     assert '"calendar": {"manage_calendar"}' in source
-    assert '"notes": {"manage_notes", "manage_tasks"}' in source
+    assert '"notes": {"manage_notes", "manage_tasks", "manage_calendar"}' in source
     assert '_forced_tools.update(_typed_forced_tools)' in source
+
+
+def test_notes_forced_tools_includes_manage_calendar():
+    """Notes category must offer manage_calendar so CalDAV task creation works
+    when the user asks to 'add a task' in a notes-context prompt."""
+    source = _CHAT_ROUTES.read_text(encoding="utf-8")
+    for line in source.splitlines():
+        if '"notes"' in line and '"manage_calendar"' in line:
+            break
+    else:
+        raise AssertionError('"manage_calendar" not in notes forced-tools set')
 
 
 def test_local_html_render_is_separate_from_open_web_access():
