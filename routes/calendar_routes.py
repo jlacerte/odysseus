@@ -490,6 +490,49 @@ def _ensure_default_calendar(db, owner: str = None) -> CalendarCal:
             collision_index += 1
 
 
+_BIRTHDAY_PATTERNS = re.compile(
+    r"birthday|anniversaire|contact|geburtstag",
+    re.IGNORECASE,
+)
+_TASK_LIST_PATTERNS = re.compile(
+    r"^(tasks?|t.ches?|to-?do)$",
+    re.IGNORECASE,
+)
+
+
+def _default_task_calendar(db, owner: str) -> "CalendarCal":
+    """Pick the best calendar for new tasks.
+
+    Priority:
+    1. CalDAV calendar that already holds CalDAV tasks
+    2. CalDAV calendar whose name looks like a task list (Tasks/Taches)
+    3. Any CalDAV calendar that is not a birthday/read-only calendar
+    4. Fall back to _ensure_default_calendar
+    """
+    cals = db.query(CalendarCal).filter(CalendarCal.owner == owner).all()
+    caldav_cals = [c for c in cals if c.source == "caldav"]
+
+    # 1. CalDAV calendar that already holds tasks
+    if caldav_cals:
+        for c in caldav_cals:
+            count = db.query(CalendarTask).filter(CalendarTask.calendar_id == c.id).count()
+            if count > 0:
+                return c
+
+    # 2. CalDAV calendar whose name looks like a task list
+    for c in caldav_cals:
+        if _TASK_LIST_PATTERNS.search(c.name or ""):
+            return c
+
+    # 3. Any CalDAV calendar that is not a birthday/read-only calendar
+    for c in caldav_cals:
+        if not _BIRTHDAY_PATTERNS.search(c.name or ""):
+            return c
+
+    # 4. Fall back to existing default
+    return _ensure_default_calendar(db, owner)
+
+
 # Per-request user time context. chat_routes sets this from browser timezone
 # headers so natural-language times the LLM emits ("today at 9pm") are parsed
 # in the user's timezone, not the server's clock. None = unknown, fall back to
@@ -1454,10 +1497,11 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             # Other callers commit it with the event they are creating.
             db.commit()
             cals = db.query(CalendarCal).filter(CalendarCal.owner == owner).all()
+            task_cal = _default_task_calendar(db, owner)
             return {"calendars": [
                 {"name": c.name, "href": c.id, "color": c.color, "source": c.source}
                 for c in cals
-            ]}
+            ], "default_task_href": task_cal.id}
         except HTTPException:
             raise
         except Exception as e:
@@ -1515,7 +1559,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     CalendarCal.id == data.calendar_href, CalendarCal.owner == owner
                 ).first()
             if not cal:
-                cal = _ensure_default_calendar(db, owner)
+                cal = _default_task_calendar(db, owner)
 
             uid = str(uuid.uuid4())
             due_dt = None

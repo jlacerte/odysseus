@@ -60,6 +60,8 @@ let _events = [];
 let _allEvents = {};
 let _fetchedRanges = [];
 let _calendars = [];
+let _defaultTaskHref = '';
+let _lastTaskListHref = '';
 let _hiddenCals = new Set();
 let _hiddenTypes = new Set();   // event_type values to hide
 // "Only important" filter — when true, only events with importance
@@ -213,6 +215,7 @@ async function _fetchCalendars() {
     const res = await fetch(`${API_BASE}/api/calendar/calendars`, { credentials: 'same-origin' });
     const data = await res.json();
     _calendars = data.calendars || [];
+    if (data.default_task_href) _defaultTaskHref = data.default_task_href;
     if (data.error) _calendarsError = data.error;
     _calendars.forEach((c, i) => {
       if (!c.color || c.color.startsWith('<')) c.color = CAL_PALETTE[i % CAL_PALETTE.length];
@@ -278,16 +281,25 @@ async function _toggleTaskComplete(uid, completed) {
   } catch (e) { console.error('Task toggle failed:', e); }
 }
 
-async function _createTaskFromPanel(summary, due) {
+async function _createTaskFromPanel(summary, due, calendarHref) {
   try {
     const body = { summary };
     if (due) body.due = due;
+    if (calendarHref) body.calendar_href = calendarHref;
     const res = await fetch(`${API_BASE}/api/calendar/tasks`, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (res.ok) { await _fetchTasks(); _render(); }
+    if (res.ok) {
+      if (calendarHref) _lastTaskListHref = calendarHref;
+      await _fetchTasks();
+      _render();
+      requestAnimationFrame(() => {
+        const inp = document.getElementById('cal-task-new-summary');
+        if (inp) inp.focus();
+      });
+    }
     else { console.error('Task create failed:', res.status); }
   } catch (e) { console.error('Task create failed:', e); }
 }
@@ -324,6 +336,14 @@ function _renderTaskPanel() {
     ${items || '<div class="cal-task-empty">No tasks</div>'}
     <div class="cal-task-form">
       <input type="text" id="cal-task-new-summary" class="cal-task-input" placeholder="New task..." />
+      <select id="cal-task-list-select" class="cal-task-input cal-task-list-select">
+        ${(() => {
+          const chosen = _lastTaskListHref || _defaultTaskHref || (_calendars[0] && _calendars[0].href) || '';
+          return _calendars.map(c =>
+            `<option value="${_e(c.href)}"${c.href === chosen ? ' selected' : ''}>${_e(c.name)}${c.source === 'caldav' ? ' (CalDAV)' : ''}</option>`
+          ).join('');
+        })()}
+      </select>
       <input type="date" id="cal-task-new-due" class="cal-task-input cal-task-due-input" />
       <button id="cal-task-add-btn" class="cal-task-add-btn">Add</button>
     </div>
@@ -353,14 +373,18 @@ function _bindTaskPanelEvents() {
   if (addBtn) addBtn.addEventListener('click', () => {
     const summary = document.getElementById('cal-task-new-summary')?.value?.trim();
     const due = document.getElementById('cal-task-new-due')?.value;
-    if (summary) _createTaskFromPanel(summary, due);
+    const calHref = document.getElementById('cal-task-list-select')?.value;
+    if (summary) _createTaskFromPanel(summary, due, calHref);
   });
   const summaryInput = document.getElementById('cal-task-new-summary');
   if (summaryInput) summaryInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
       const summary = summaryInput.value.trim();
       const due = document.getElementById('cal-task-new-due')?.value;
-      if (summary) _createTaskFromPanel(summary, due);
+      const calHref = document.getElementById('cal-task-list-select')?.value;
+      if (summary) _createTaskFromPanel(summary, due, calHref);
     }
   });
 }
@@ -4376,6 +4400,10 @@ function openCalendar(options = {}) {
   }
   _scrollToSelectedDayOnRender = true;
   _escHandler = (e) => {
+    // Skip calendar shortcuts when focus is inside an input/textarea/select
+    const _ae = document.activeElement;
+    const _inInput = _ae && (_ae.tagName === 'INPUT' || _ae.tagName === 'TEXTAREA' || _ae.tagName === 'SELECT');
+
     if (e.key === 'Escape') {
       // Layer Esc: close the topmost calendar surface first, only fall through
       // to closing the whole calendar when nothing else is on top.
@@ -4392,8 +4420,11 @@ function openCalendar(options = {}) {
         _render();
         return;
       }
+      // If typing in task panel, blur instead of closing the whole calendar
+      if (_inInput && _ae.closest('.cal-task-panel')) { _ae.blur(); return; }
       closeCalendar();
     }
+    else if (_inInput) return; // Let the browser handle typing
     else if (e.key === 'ArrowLeft' && _view !== 'agenda' && !document.querySelector('.cal-form')) document.getElementById('cal-prev')?.click();
     else if (e.key === 'ArrowRight' && _view !== 'agenda' && !document.querySelector('.cal-form')) document.getElementById('cal-next')?.click();
     else if (e.key === 't' || e.key === 'T') document.getElementById('cal-today')?.click();
