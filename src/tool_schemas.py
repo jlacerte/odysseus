@@ -1082,10 +1082,10 @@ FUNCTION_TOOL_SCHEMAS = [
                     "importance": {"type": "string", "enum": ["low", "normal", "high", "critical"], "description": "Priority level (defaults to 'normal')"},
                     "reminder_minutes": {"type": "integer", "description": "For create_event/update_event: create or replace the Odysseus reminder this many minutes before the event, e.g. 5 for 'reminder 5 min before'. For update_event, use reminder='off' to remove the reminder."},
                     "rrule": {"type": "string", "description": "Recurrence rule in iCalendar RRULE format, e.g. 'FREQ=WEEKLY;BYDAY=MO' for weekly on Monday, 'FREQ=MONTHLY;BYMONTHDAY=1' for the first day of each month, 'FREQ=MONTHLY;BYDAY=1MO,-1MO' for the first and last Monday of each month, 'FREQ=MONTHLY;BYDAY=2TH' for the second Thursday of each month, or 'FREQ=MONTHLY;BYDAY=-1SU' for the last Sunday of each month. Use with create_event or update_event. For update_event, pass an explicit empty string to remove recurrence and make the event single-occurrence."},
-                    "task_summary": {"type": "string", "description": "Task title (for create_task/update_task)"},
-                    "task_due": {"type": "string", "description": "Due date ISO (for create_task/update_task)"},
-                    "task_status": {"type": "string", "enum": ["needs-action", "in-process", "completed", "cancelled"], "description": "Task status (for update_task)"},
-                    "task_uid": {"type": "string", "description": "Task UID (for update_task/complete_task/delete_task)"}
+                    "due": {"type": "string", "description": "Due date ISO (for create_task/update_task)"},
+                    "status": {"type": "string", "enum": ["needs-action", "in-process", "completed", "cancelled"], "description": "Task status (for update_task)"},
+                    "priority": {"type": "integer", "description": "Task priority 0-9 (for create_task/update_task; 0=undefined, 1=highest)"},
+                    "percent_complete": {"type": "integer", "description": "Task completion percentage 0-100 (for update_task)"}
                 },
                 "required": ["action"]
             }

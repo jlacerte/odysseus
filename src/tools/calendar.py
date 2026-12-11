@@ -863,6 +863,7 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
         elif action == "create_task":
             from core.database import CalendarTask
             from routes.calendar_routes import (
+                _default_task_calendar,
                 _push_caldav_task_after_commit,
                 _task_to_dict,
             )
@@ -876,7 +877,7 @@ async def do_manage_calendar(content: str, owner: Optional[str] = None, *, impor
                        or _calendar_query().filter(CalendarCal.name.ilike(cal_href)).first()
                        or _calendar_query().filter(CalendarCal.id.like(f"{cal_href}%")).first())
             if not cal:
-                cal = _ensure_default_calendar(db, owner)
+                cal = _default_task_calendar(db, owner)
             import uuid as _uuid
             uid = str(_uuid.uuid4())
             due_dt = None

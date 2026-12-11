@@ -60,6 +60,7 @@ let _events = [];
 let _allEvents = {};
 let _fetchedRanges = [];
 let _calendars = [];
+let _defaultTaskHref = '';
 let _lastTaskListHref = '';
 let _hiddenCals = new Set();
 let _hiddenTypes = new Set();   // event_type values to hide
@@ -214,6 +215,7 @@ async function _fetchCalendars() {
     const res = await fetch(`${API_BASE}/api/calendar/calendars`, { credentials: 'same-origin' });
     const data = await res.json();
     _calendars = data.calendars || [];
+    if (data.default_task_href) _defaultTaskHref = data.default_task_href;
     if (data.error) _calendarsError = data.error;
     _calendars.forEach((c, i) => {
       if (!c.color || c.color.startsWith('<')) c.color = CAL_PALETTE[i % CAL_PALETTE.length];
@@ -335,10 +337,12 @@ function _renderTaskPanel() {
     <div class="cal-task-form">
       <input type="text" id="cal-task-new-summary" class="cal-task-input" placeholder="New task..." />
       <select id="cal-task-list-select" class="cal-task-input cal-task-list-select">
-        ${_calendars.map(c => {
-          const isDefault = c.source === 'caldav' || (!_calendars.some(x => x.source === 'caldav') && c === _calendars[0]);
-          return `<option value="${_e(c.href)}"${(_lastTaskListHref === c.href || (!_lastTaskListHref && isDefault)) ? ' selected' : ''}>${_e(c.name)}${c.source === 'caldav' ? ' (CalDAV)' : ''}</option>`;
-        }).join('')}
+        ${(() => {
+          const chosen = _lastTaskListHref || _defaultTaskHref || (_calendars[0] && _calendars[0].href) || '';
+          return _calendars.map(c =>
+            `<option value="${_e(c.href)}"${c.href === chosen ? ' selected' : ''}>${_e(c.name)}${c.source === 'caldav' ? ' (CalDAV)' : ''}</option>`
+          ).join('');
+        })()}
       </select>
       <input type="date" id="cal-task-new-due" class="cal-task-input cal-task-due-input" />
       <button id="cal-task-add-btn" class="cal-task-add-btn">Add</button>
