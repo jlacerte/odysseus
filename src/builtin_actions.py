@@ -85,9 +85,14 @@ def _heuristic_email_urgency_verdict(
         add_type("bills")
     if legalish:
         add_type("legal")
-    if re.search(r"\b(flight|hotel|booking|reservation|itinerary|train|ticket|trip|旅|予約)\b", blob):
+    supportish = bool(re.search(r"\b(support|helpdesk|help desk|service desk)\b", blob))
+    # A bare "ticket" is travel only when nothing says support: a helpdesk
+    # "Support Ticket Opened" mail is not a trip.
+    if re.search(r"\b(flight|hotel|booking|reservation|itinerary|train|trip|旅|予約)\b", blob) or (
+        re.search(r"\bticket\b", blob) and not supportish
+    ):
         add_type("travel")
-    if re.search(r"\b(ticket|case|support|helpdesk|request)\b", blob):
+    if supportish or re.search(r"\b(ticket|case|request)\b", blob):
         add_type("support")
     if re.search(r"\b(meeting|appointment|calendar|invite|event|schedule|予定|保育園|連絡帳)\b", blob):
         add_response("calendar")
@@ -3688,7 +3693,7 @@ async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
         from routes.email.email_helpers import _imap_connect
         return _imap_connect(acct, owner=who)
 
-    return await _aio.to_thread(
+    summary, ok = await _aio.to_thread(
         _sorter.run_sort,
         account_id=account_id,
         owner=owner,
@@ -3697,6 +3702,10 @@ async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
         rules_path=_P(DATA_DIR) / rules_name,
         dry_run=dry_run,
     )
+    if ok and summary.startswith("moved 0 email"):
+        # Nothing to file: keep the Activity log free of 96 empty runs a day.
+        raise TaskNoop(summary.splitlines()[0])
+    return summary, ok
 
 
 BUILTIN_ACTIONS = {

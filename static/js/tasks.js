@@ -1823,7 +1823,10 @@ function _showForm(existing, initTaskType, initTriggerType) {
       payload.action = action;
       if (_EMAIL_ACCOUNT_ACTIONS.has(action)) {
         const accountId = document.getElementById('task-form-email-account')?.value || '';
-        payload.prompt = accountId ? JSON.stringify({ account_id: accountId }) : '';
+        // Keep the task's other settings (e.g. dry_run, rules_file) when
+        // re-saving the same action; only the account comes from the form.
+        const keep = existing?.action === action ? _taskPromptConfig(existing?.prompt || '') : {};
+        payload.prompt = accountId ? JSON.stringify({ ...keep, account_id: accountId }) : '';
       }
       if (action === 'check_email_urgency') {
         const urgentPrompt = document.getElementById('task-form-urgent-email-prompt')?.value || '';

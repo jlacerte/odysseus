@@ -258,7 +258,9 @@ def _sender(msg) -> str:
 
 def collect_sent_ids(conn, sent_folder: Optional[str]) -> set[str]:
     if not sent_folder:
-        return set()
+        # Without the sent folder, replies to the user's own mail cannot be
+        # recognised: moving anyway could file a client's answer away.
+        raise SortStop("sent folder not found; cannot recognise replies to your mail")
     status, _ = conn.select(_quote(sent_folder), readonly=True)
     if not _ok(status):
         raise SortStop(f"cannot open sent folder {sent_folder!r}")
@@ -312,20 +314,33 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
         state = _load_state(state_path)
         failures = int(state.get("consecutive_failures", 0))
         not_before = float(state.get("not_before", 0))
-        if failures >= CIRCUIT_THRESHOLD and now < not_before:
-            msg = (f"Circuit open after {failures} failed runs; next attempt after "
+        if state.get("halted"):
+            # Hard stop: no automatic retry. A person must look first, then
+            # delete the state file (or set "halted": false) to resume.
+            msg = (f"Sorting halted after {failures} failed runs (last error: {state.get('last_error', '')}). "
+                   f"Nothing will connect until {state_path} is reset.")
+            logger.error("[rules-sorter] %s", msg)
+            return msg, False
+        if failures and now < not_before:
+            msg = (f"Waiting after {failures} failed run(s); next attempt after "
                    f"{datetime.fromtimestamp(not_before, timezone.utc).isoformat(timespec='seconds')}.")
             logger.warning("[rules-sorter] %s", msg)
             return msg, False
 
         def fail(reason: str) -> tuple[str, bool]:
             count = failures + 1
-            delay = min(BASE_BACKOFF_SECONDS * (2 ** max(0, count - CIRCUIT_THRESHOLD)), MAX_BACKOFF_SECONDS)
-            _save_state(state_path, {**state, "consecutive_failures": count,
-                                     "not_before": now + delay if count >= CIRCUIT_THRESHOLD else 0,
+            halted = count >= CIRCUIT_THRESHOLD
+            delay = min(BASE_BACKOFF_SECONDS * (2 ** (count - 1)), MAX_BACKOFF_SECONDS)
+            _save_state(state_path, {**state, "consecutive_failures": count, "halted": halted,
+                                     "not_before": 0 if halted else now + delay,
                                      "last_error": reason, "last_run": now})
-            _journal(journal, {"account": account_id, "dry_run": dry_run, "event": "run_failed", "error": reason})
-            logger.error("[rules-sorter] run failed (%d in a row): %s", count, reason)
+            _journal(journal, {"account": account_id, "dry_run": dry_run, "event": "run_failed",
+                               "error": reason, "halted": halted})
+            logger.error("[rules-sorter] run failed (%d in a row%s): %s", count,
+                         ", HALTED" if halted else "", reason)
+            if halted:
+                return (f"Sorting HALTED after {count} failed runs: {reason}. "
+                        f"No retry until {state_path} is reset."), False
             return f"Sorting stopped: {reason}", False
 
         try:
@@ -365,7 +380,7 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
                                         msg.get("References", ""), rules, sent_ids)
                 if decision != "move":
                     kept[decision] += 1
-                    if decision != "stay":
+                    if dry_run and decision != "stay":
                         _journal(journal, {"account": account_id, "dry_run": dry_run, "uid": uid,
                                            "from": sender, "subject": subject, "decision": decision})
                     continue
@@ -396,6 +411,9 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
 
         _save_state(state_path, {"consecutive_failures": 0, "not_before": 0,
                                  "last_error": "", "last_run": now})
+        _journal(journal, {"account": account_id, "dry_run": dry_run, "event": "run_ok",
+                           "moved": len(moved), "kept": kept,
+                           "left_for_next_run": max(0, len(planned) - max_moves)})
         verb = "would move" if dry_run else "moved"
         by_folder: dict[str, int] = {}
         for *_, dest in moved:

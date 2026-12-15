@@ -211,18 +211,29 @@ def test_invalid_rules_file_moves_nothing(env):
 def test_circuit_breaker_opens_after_three_failures(env):
     tmp, rules_path = env
 
-    def boom(a, o):
+    calls = []
+
+    def boom_counted(a, o):
+        calls.append(1)
         raise OSError("network down")
 
-    for i in range(3):
-        _, ok = s.run_sort(account_id="acct", owner="o", connect=boom, state_dir=tmp / "state",
-                           rules_path=rules_path, now=1000.0 + i)
+    # Second attempt inside the backoff window does not connect.
+    s.run_sort(account_id="acct", owner="o", connect=boom_counted, state_dir=tmp / "state",
+               rules_path=rules_path, now=1000.0)
+    _, ok = s.run_sort(account_id="acct", owner="o", connect=boom_counted, state_dir=tmp / "state",
+                       rules_path=rules_path, now=1060.0)
+    assert not ok and len(calls) == 1
+    for i, t in enumerate((1000.0 + 3600, 1000.0 + 3 * 3600)):
+        _, ok = s.run_sort(account_id="acct", owner="o", connect=boom_counted, state_dir=tmp / "state",
+                           rules_path=rules_path, now=t)
         assert not ok
+    assert len(calls) == 3
     called = []
+    # Hard stop: even days later nothing connects until the state is reset.
     summary, ok = s.run_sort(account_id="acct", owner="o",
                              connect=lambda a, o: called.append(1),
-                             state_dir=tmp / "state", rules_path=rules_path, now=1010.0)
-    assert not ok and "Circuit open" in summary and not called
+                             state_dir=tmp / "state", rules_path=rules_path, now=1000.0 + 10 * 86400)
+    assert not ok and "halted" in summary.lower() and not called
 
 
 def test_task_prompt_parsing():
@@ -239,3 +250,30 @@ def test_scheduler_does_not_defer_the_rules_sorter_for_foreground_activity():
     assert sched._is_foreground_safe(SimpleNamespace(task_type="action", action="sort_emails_by_rules"))
     assert not sched._is_foreground_safe(SimpleNamespace(task_type="action", action="check_email_urgency"))
     assert not sched._is_foreground_safe(SimpleNamespace(task_type="llm", action="sort_emails_by_rules"))
+
+
+def test_support_ticket_is_not_tagged_travel():
+    from src.builtin_actions import _heuristic_email_urgency_verdict
+
+    support = _heuristic_email_urgency_verdict(
+        {"from": "Desk <support@helpdesk.example>", "subject": "Support Ticket Opened - ABC-123", "body": ""},
+        triage_version=1)
+    assert "travel" not in support.get("tags", [])
+    trip = _heuristic_email_urgency_verdict(
+        {"from": "Rail <info@rail.example>", "subject": "Your train ticket", "body": ""}, triage_version=1)
+    assert "travel" in trip.get("tags", [])
+
+
+def test_missing_sent_folder_stops(env):
+    fake = FakeIMAP(_inbox(), _sent())
+    fake.boxes.pop("Sent Items")
+    summary, ok = _run(env, fake)
+    assert not ok and "sent folder" in summary
+    assert len(fake.boxes["INBOX"]) == 6
+
+
+def test_journal_has_moves_and_one_summary_not_kept_mail(env):
+    fake = FakeIMAP(_inbox(), _sent())
+    _run(env, fake)
+    lines = [json.loads(l) for l in (env[0] / "state" / "journal.jsonl").read_text().splitlines()]
+    assert [l.get("event") or l.get("result") for l in lines] == ["moved", "moved", "run_ok"]
