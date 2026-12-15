@@ -3669,6 +3669,53 @@ async def action_cookbook_serve(
     return f"Launched {repo_id} (session {sid})", True
 
 
+async def action_pentest_recon(owner: str, **kwargs) -> Tuple[str, bool]:
+    """Non-destructive recon over the owner's OWN allow-listed sites (no model).
+
+    Task prompt (JSON): {"dry_run": false, "hosts": ["example.com"],
+    "targets_file": "pentest-cibles-tacit.json"}. "hosts" is optional and must
+    be a subset of the allow-list. The allow-list and all safety guards live in
+    src/pentest_recon.py. The local model is NEVER loaded here; summarising the
+    findings with the model is a separate, announced step.
+    """
+    import asyncio as _aio
+    from pathlib import Path as _P
+    from src import pentest_recon as _recon
+
+    cfg = {}
+    raw = kwargs.get("prompt")
+    if raw:
+        try:
+            cfg = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        except (ValueError, TypeError):
+            return "Prompt de tache illisible (JSON attendu).", False
+    if not isinstance(cfg, dict):
+        return "Le prompt de tache doit etre un objet JSON.", False
+
+    targets_name = str(cfg.get("targets_file") or _recon.DEFAULT_TARGETS_FILE).strip()
+    if not targets_name or "/" in targets_name or "\\" in targets_name or targets_name.startswith("."):
+        return "targets_file doit etre un simple nom de fichier dans le dossier data.", False
+    dry_run = bool(cfg.get("dry_run", False))
+    only_hosts = cfg.get("hosts")
+    if only_hosts is not None and (
+        not isinstance(only_hosts, list)
+        or not all(isinstance(h, str) and h.strip() for h in only_hosts)
+    ):
+        return "hosts doit etre une liste de domaines.", False
+
+    try:
+        summary, ok, _findings = await _aio.to_thread(
+            _recon.run_recon,
+            state_dir=_P(DATA_DIR) / _recon.STATE_DIRNAME,
+            rules_path=_P(DATA_DIR) / targets_name,
+            dry_run=dry_run,
+            only_hosts=only_hosts,
+        )
+    except _recon.ReconError as exc:
+        return str(exc), False
+    return summary, ok
+
+
 async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
     """Move INBOX mail into folders by the user's sender/subject rules (no model).
 
@@ -3740,6 +3787,7 @@ BUILTIN_ACTIONS = {
     "audit_skills": action_audit_skills,
     "check_email_urgency": action_check_email_urgency,
     "sort_emails_by_rules": action_sort_emails_by_rules,
+    "pentest_recon": action_pentest_recon,
     "cookbook_serve": action_cookbook_serve,
     # ping_notes removed from the registry — runs only inside `_note_pings_loop`.
 }
@@ -3762,5 +3810,6 @@ BUILTIN_ACTION_INFO = {
     "test_skills": "Run the per-skill Test on every skill: agent run + LLM judge → records verdict on the skill (pass/needs_work/fail/inconclusive). Advisory only — never rewrites or demotes anything.",
     "audit_skills": "Audit unaudited skills after enough new skills are added: test, narrow metadata, self-edit/retry, optional teacher rewrite, tag duplicates/trivial skills, and publish/draft using the auto-approve threshold.",
     "sort_emails_by_rules": "Move INBOX mail into folders by your sender/subject rules (no AI). Replies to your own mail, support senders and your own addresses always stay in the INBOX. Moves only, never deletes.",
+    "pentest_recon": "Reconnaissance de securite NON DESTRUCTIVE sur TES propres sites (liste blanche). En-tetes de securite, certificat TLS, robots.txt. Aucune injection ni scan de ports. Refuse toute cible hors liste.",
     "check_email_urgency": "Scan unread emails hourly, tag urgent/reply-soon/newsletter/marketing/spam, and send a reminder when a new email needs a fast reply.",
 }
