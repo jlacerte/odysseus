@@ -229,3 +229,13 @@ def test_task_prompt_parsing():
     assert s.parse_task_prompt('{"account_id": "a", "dry_run": true}') == {"account_id": "a", "dry_run": True}
     assert s.parse_task_prompt("not json") == {}
     assert s.parse_task_prompt(None) == {}
+
+
+def test_scheduler_does_not_defer_the_rules_sorter_for_foreground_activity():
+    from types import SimpleNamespace
+    from src.task_scheduler import TaskScheduler
+
+    sched = TaskScheduler.__new__(TaskScheduler)
+    assert sched._is_foreground_safe(SimpleNamespace(task_type="action", action="sort_emails_by_rules"))
+    assert not sched._is_foreground_safe(SimpleNamespace(task_type="action", action="check_email_urgency"))
+    assert not sched._is_foreground_safe(SimpleNamespace(task_type="llm", action="sort_emails_by_rules"))

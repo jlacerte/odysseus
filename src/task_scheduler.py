@@ -434,6 +434,8 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        # Running tasks that do not yield to foreground activity (no model).
+        self._foreground_safe_running = set()
 
     @contextlib.asynccontextmanager
     async def _executing_guard(self):
@@ -866,7 +868,7 @@ class TaskScheduler:
                 for task in due:
                     if task.id in self._executing:
                         continue
-                    if foreground_active:
+                    if foreground_active and not self._is_foreground_safe(task):
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
@@ -987,6 +989,12 @@ class TaskScheduler:
 
             from core.account_operations import AccountBusy, admitted_account_operation
             from src.agent_runtime.authority import restore_task_authority
+
+            if self._is_foreground_safe(task):
+                # No model involved: nothing competes with the user's chat, so
+                # neither wait for quiet nor stop when Odysseus is in use.
+                gate_foreground = False
+                self._foreground_safe_running.add(task_id)
 
             authority = restore_task_authority(
                 task.request_authority_json, task.prompt, task.task_type, task.action, owner=task.owner)
@@ -1340,6 +1348,7 @@ class TaskScheduler:
             handle = self._task_handles.get(task_id)
             if handle is asyncio.current_task():
                 self._task_handles.pop(task_id, None)
+            self._foreground_safe_running.discard(task_id)
             if release_executing:
                 async with self._executing_guard():
                     self._executing.discard(task_id)
@@ -1365,6 +1374,18 @@ class TaskScheduler:
         "test_skills",
         "audit_skills",
     })
+
+    # Actions that never call a model and do not need to yield to the user:
+    # they run on schedule even while the Odysseus page is open.
+    _FOREGROUND_SAFE_ACTIONS = frozenset({
+        "sort_emails_by_rules",
+    })
+
+    def _is_foreground_safe(self, task) -> bool:
+        return (
+            (getattr(task, "task_type", "") or "") == "action"
+            and (getattr(task, "action", "") or "") in self._FOREGROUND_SAFE_ACTIONS
+        )
 
     _MODEL_BACKED_ACTIONS = frozenset({
         "summarize_emails",
@@ -2618,6 +2639,7 @@ class TaskScheduler:
         async with self._executing_guard():
             task_ids = list(self._executing)
         stopped = 0
+        task_ids = [t for t in task_ids if t not in self._foreground_safe_running]
         for task_id in task_ids:
             handle = self._task_handles.get(task_id)
             if handle and not handle.done():
