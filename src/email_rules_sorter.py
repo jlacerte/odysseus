@@ -298,8 +298,13 @@ def _journal(path: Path, entry: dict) -> None:
 
 def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
              rules_path: Path, dry_run: bool = False,
-             max_moves: int = MAX_MOVES_PER_RUN, now: Optional[float] = None) -> tuple[str, bool]:
-    """One sorting pass. Returns (summary, success)."""
+             max_moves: int = MAX_MOVES_PER_RUN, now: Optional[float] = None,
+             sources: Iterable[str] = (INBOX,), lookback_days: int = LOOKBACK_DAYS) -> tuple[str, bool]:
+    """One sorting pass over the source folders (INBOX by default).
+
+    A message already in the folder its rule names stays put. Returns
+    (summary, success)."""
+    sources = [s for s in dict.fromkeys(sources or (INBOX,)) if str(s).strip()] or [INBOX]
     now = time.time() if now is None else now
     state_dir.mkdir(parents=True, exist_ok=True)
     journal = state_dir / "journal.jsonl"
@@ -365,40 +370,50 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
                 raise SortStop(f"destination folder(s) missing on server: {', '.join(missing)}")
             sent_ids = collect_sent_ids(conn, _sent_folder(folders))
 
-            status, _ = conn.select(_quote(INBOX), readonly=dry_run)
-            if not _ok(status):
-                raise SortStop("cannot open INBOX")
-            if not dry_run and _search(conn, "DELETED"):
-                raise SortStop("INBOX holds messages flagged \\Deleted; not moving anything")
-            uids = _search(conn, "SINCE", _since(LOOKBACK_DAYS))
-            headers = _fetch_headers(conn, uids, HEADER_FIELDS)
-
-            for uid in sorted(headers, key=int):
-                msg = headers[uid]
-                sender, subject = _sender(msg), _decode(msg.get("Subject", ""))
-                decision, dest = decide(sender, subject, msg.get("In-Reply-To", ""),
-                                        msg.get("References", ""), rules, sent_ids)
-                if decision != "move":
-                    kept[decision] += 1
-                    if dry_run and decision != "stay":
-                        _journal(journal, {"account": account_id, "dry_run": dry_run, "uid": uid,
-                                           "from": sender, "subject": subject, "decision": decision})
-                    continue
-                planned.append((uid, sender, subject, dest))
-
-            for uid, sender, subject, dest in planned[:max_moves]:
-                entry = {"account": account_id, "dry_run": dry_run, "uid": uid, "from": sender,
-                         "subject": subject, "decision": "move", "dest": dest}
-                if dry_run:
-                    _journal(journal, {**entry, "result": "would_move"})
-                    moved.append((uid, sender, subject, dest))
-                    continue
-                status, data = conn.uid("MOVE", uid, _quote(dest))
+            missing_sources = [s for s in sources if s not in names]
+            if missing_sources:
+                raise SortStop(f"source folder(s) missing on server: {', '.join(missing_sources)}")
+            for source in sources:
+                status, _ = conn.select(_quote(source), readonly=dry_run)
                 if not _ok(status):
-                    _journal(journal, {**entry, "result": "failed", "server": repr(data)[:200]})
-                    raise SortStop(f"MOVE of UID {uid} to {dest} failed: {data!r}")
-                _journal(journal, {**entry, "result": "moved"})
-                moved.append((uid, sender, subject, dest))
+                    raise SortStop(f"cannot open {source}")
+                if not dry_run and _search(conn, "DELETED"):
+                    raise SortStop(f"{source} holds messages flagged \\Deleted; not moving anything")
+                uids = _search(conn, "SINCE", _since(lookback_days))
+                headers = _fetch_headers(conn, uids, HEADER_FIELDS)
+
+                todo = []
+                for uid in sorted(headers, key=int):
+                    msg = headers[uid]
+                    sender, subject = _sender(msg), _decode(msg.get("Subject", ""))
+                    decision, dest = decide(sender, subject, msg.get("In-Reply-To", ""),
+                                            msg.get("References", ""), rules, sent_ids)
+                    if decision == "move" and dest == source:
+                        decision = "stay"
+                    if decision != "move":
+                        kept[decision] += 1
+                        if dry_run and decision != "stay":
+                            _journal(journal, {"account": account_id, "dry_run": dry_run, "folder": source,
+                                               "uid": uid, "from": sender, "subject": subject,
+                                               "decision": decision})
+                        continue
+                    todo.append((uid, sender, subject, dest))
+                planned.extend((source, *item) for item in todo)
+
+                room = max(0, max_moves - len(moved))
+                for uid, sender, subject, dest in todo[:room]:
+                    entry = {"account": account_id, "dry_run": dry_run, "folder": source, "uid": uid,
+                             "from": sender, "subject": subject, "decision": "move", "dest": dest}
+                    if dry_run:
+                        _journal(journal, {**entry, "result": "would_move"})
+                        moved.append((source, uid, sender, subject, dest))
+                        continue
+                    status, data = conn.uid("MOVE", uid, _quote(dest))
+                    if not _ok(status):
+                        _journal(journal, {**entry, "result": "failed", "server": repr(data)[:200]})
+                        raise SortStop(f"MOVE of {source} UID {uid} to {dest} failed: {data!r}")
+                    _journal(journal, {**entry, "result": "moved"})
+                    moved.append((source, uid, sender, subject, dest))
         except SortStop as exc:
             return fail(str(exc))
         except Exception as exc:  # network or protocol error
@@ -420,12 +435,12 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
             by_folder[dest] = by_folder.get(dest, 0) + 1
         lines = [f"{'DRY RUN — ' if dry_run else ''}{verb} {len(moved)} email(s)"
                  + (f" {by_folder}" if by_folder else "")
-                 + f" · kept in INBOX: {kept['reply']} replies to your mail, {kept['support']} support,"
+                 + f" · kept in place ({', '.join(sources)}): {kept['reply']} replies to your mail, {kept['support']} support,"
                  f" {kept['own']} from your own addresses, {kept['stay']} without rule"]
         if len(planned) > max_moves:
             lines.append(f"{len(planned) - max_moves} more left for the next run (limit {max_moves}).")
-        for uid, sender, subject, dest in moved[:40]:
-            lines.append(f"- {dest} ← {subject[:70]} ({sender}) [UID {uid}]")
+        for source, uid, sender, subject, dest in moved[:40]:
+            lines.append(f"- {dest} ← {subject[:70]} ({sender}) [{source} UID {uid}]")
         logger.info("[rules-sorter] %s", lines[0])
         return "\n".join(lines), True
     finally:

@@ -3688,6 +3688,15 @@ async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
     if not rules_name or "/" in rules_name or "\\" in rules_name or rules_name.startswith("."):
         return "rules_file must be a plain file name inside the data folder.", False
     dry_run = bool(cfg.get("dry_run", False))
+    sources = cfg.get("sources") or ["INBOX"]
+    if not isinstance(sources, list) or not all(isinstance(s, str) and s.strip() for s in sources):
+        return "sources must be a list of folder names.", False
+    try:
+        lookback_days = int(cfg.get("lookback_days") or _sorter.LOOKBACK_DAYS)
+    except (TypeError, ValueError):
+        return "lookback_days must be a number of days.", False
+    if not 1 <= lookback_days <= 365:
+        return "lookback_days must be between 1 and 365.", False
 
     def _connect(acct, who):
         from routes.email.email_helpers import _imap_connect
@@ -3701,6 +3710,8 @@ async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
         state_dir=_P(DATA_DIR) / _sorter.STATE_DIRNAME,
         rules_path=_P(DATA_DIR) / rules_name,
         dry_run=dry_run,
+        sources=sources,
+        lookback_days=lookback_days,
     )
     if ok and summary.startswith("moved 0 email"):
         # Nothing to file: keep the Activity log free of 96 empty runs a day.

@@ -277,3 +277,24 @@ def test_journal_has_moves_and_one_summary_not_kept_mail(env):
     _run(env, fake)
     lines = [json.loads(l) for l in (env[0] / "state" / "journal.jsonl").read_text().splitlines()]
     assert [l.get("event") or l.get("result") for l in lines] == ["moved", "moved", "run_ok"]
+
+
+def test_second_source_folder_is_sorted_and_mail_in_place_stays(env):
+    fake = FakeIMAP(_inbox(), _sent())
+    fake.boxes["Accounts"] = {
+        "21": _hdr("Seller <s@pitch.example>", "Old offer", "<21@x>"),      # Vendors rule → moves
+        "22": _hdr("Shop <billing@shop.example>", "Invoice", "<22@x>"),     # already in Accounts → stays
+        "23": _hdr("Desk <a@helpdesk.example>", "Ticket", "<23@x>"),        # support guard → stays
+    }
+    summary, ok = _run(env, fake, sources=["INBOX", "Accounts"])
+    assert ok, summary
+    assert set(fake.boxes["Accounts"]) == {"22", "23"}
+    assert set(fake.boxes["Vendors"]) == {"5", "21"}
+    assert sum(len(b) for b in fake.boxes.values()) == 10
+
+
+def test_missing_source_folder_stops(env):
+    fake = FakeIMAP(_inbox(), _sent())
+    summary, ok = _run(env, fake, sources=["INBOX", "Nope"])
+    assert not ok and "Nope" in summary
+    assert len(fake.boxes["INBOX"]) == 6  # checked before any move
