@@ -2904,6 +2904,13 @@ async def llm_call_async(
             and not _is_odysseus_qwen_tool_router_model(model)
         ):
             payload["think"] = False
+            # Ollama's /v1 ignores "think": false but honours reasoning_effort
+            # "none". An explicit thinking_mode "on" or reasoning_effort wins.
+            if (
+                _normalize_thinking_mode(thinking_mode) != "on"
+                and str(reasoning_effort or "").strip().lower() in ("", "default")
+            ):
+                payload.setdefault("reasoning_effort", "none")
         if provider == "mistral" and _supports_thinking(model):
             payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
         _apply_local_cache_affinity(payload, url, session_id)
@@ -3182,6 +3189,13 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             and not _is_odysseus_qwen_tool_router_model(model)
         ):
             payload["think"] = False
+            # Ollama's /v1 ignores "think": false but honours reasoning_effort
+            # "none". An explicit thinking_mode "on" or reasoning_effort wins.
+            if (
+                _normalize_thinking_mode(thinking_mode) != "on"
+                and str(reasoning_effort or "").strip().lower() in ("", "default")
+            ):
+                payload.setdefault("reasoning_effort", "none")
         _apply_local_cache_affinity(payload, url, session_id)
         model_customization.apply_sampling(payload, url, model)
         _apply_local_generation_stability(payload, target_url, model)
