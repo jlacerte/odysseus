@@ -1351,6 +1351,7 @@ class TaskScheduler:
     # Activity log + reminder email already carry everything the user needs.
     _SILENT_ACTIONS = frozenset({
         "check_email_urgency",
+        "sort_emails_by_rules",
         "learn_sender_signatures",
         "summarize_emails",
         "draft_email_replies",

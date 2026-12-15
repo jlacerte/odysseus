@@ -3664,6 +3664,41 @@ async def action_cookbook_serve(
     return f"Launched {repo_id} (session {sid})", True
 
 
+async def action_sort_emails_by_rules(owner: str, **kwargs) -> Tuple[str, bool]:
+    """Move INBOX mail into folders by the user's sender/subject rules (no model).
+
+    Task prompt (JSON): {"account_id": "<id>", "dry_run": false,
+    "rules_file": "regles-courriel-tacit.json"}. The rules file lives in
+    DATA_DIR; see src/email_rules_sorter.py for its format and safety guards.
+    """
+    import asyncio as _aio
+    from pathlib import Path as _P
+    from src import email_rules_sorter as _sorter
+
+    cfg = _sorter.parse_task_prompt(kwargs.get("prompt"))
+    account_id = str(cfg.get("account_id") or "").strip()
+    if not account_id:
+        return "No account_id in the task prompt; nothing sorted.", False
+    rules_name = str(cfg.get("rules_file") or _sorter.DEFAULT_RULES_FILE).strip()
+    if not rules_name or "/" in rules_name or "\\" in rules_name or rules_name.startswith("."):
+        return "rules_file must be a plain file name inside the data folder.", False
+    dry_run = bool(cfg.get("dry_run", False))
+
+    def _connect(acct, who):
+        from routes.email.email_helpers import _imap_connect
+        return _imap_connect(acct, owner=who)
+
+    return await _aio.to_thread(
+        _sorter.run_sort,
+        account_id=account_id,
+        owner=owner,
+        connect=_connect,
+        state_dir=_P(DATA_DIR) / _sorter.STATE_DIRNAME,
+        rules_path=_P(DATA_DIR) / rules_name,
+        dry_run=dry_run,
+    )
+
+
 BUILTIN_ACTIONS = {
     "tidy_sessions": action_tidy_sessions,
     "tidy_documents": action_tidy_documents,
@@ -3684,6 +3719,7 @@ BUILTIN_ACTIONS = {
     "test_skills": action_test_skills,
     "audit_skills": action_audit_skills,
     "check_email_urgency": action_check_email_urgency,
+    "sort_emails_by_rules": action_sort_emails_by_rules,
     "cookbook_serve": action_cookbook_serve,
     # ping_notes removed from the registry — runs only inside `_note_pings_loop`.
 }
@@ -3705,5 +3741,6 @@ BUILTIN_ACTION_INFO = {
     "run_script": "Run a script locally or on ODYSSEUS_SCRIPT_HOST",
     "test_skills": "Run the per-skill Test on every skill: agent run + LLM judge → records verdict on the skill (pass/needs_work/fail/inconclusive). Advisory only — never rewrites or demotes anything.",
     "audit_skills": "Audit unaudited skills after enough new skills are added: test, narrow metadata, self-edit/retry, optional teacher rewrite, tag duplicates/trivial skills, and publish/draft using the auto-approve threshold.",
+    "sort_emails_by_rules": "Move INBOX mail into folders by your sender/subject rules (no AI). Replies to your own mail, support senders and your own addresses always stay in the INBOX. Moves only, never deletes.",
     "check_email_urgency": "Scan unread emails hourly, tag urgent/reply-soon/newsletter/marketing/spam, and send a reminder when a new email needs a fast reply.",
 }

@@ -251,6 +251,7 @@ async function _saveUrgentEmailSettings(prompt) {
 }
 
 const _EMAIL_ACCOUNT_ACTIONS = new Set([
+  'sort_emails_by_rules',
   'summarize_emails',
   'draft_email_replies',
   'email_auto_translate',
@@ -634,6 +635,7 @@ const _CATEGORY_MAP = {
   email_auto_translate:       'Email',
   learn_sender_signatures:    'Email',
   check_email_urgency:        'Email',
+  sort_emails_by_rules:       'Email',
   daily_brief:                'Assistant',
   test_skills:                'Skills',
   audit_skills:               'Skills',
