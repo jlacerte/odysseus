@@ -74,6 +74,7 @@ class FakeIMAP:
             self.boxes.setdefault(f, {})
         self.caps, self.deleted, self.fail_move_uid = caps, set(deleted), fail_move_uid
         self.selected, self.readonly, self.commands, self.logged_out = None, None, [], False
+        self.bodies = {}
 
     def capability(self):
         return "OK", [self.caps.encode()]
@@ -96,6 +97,12 @@ class FakeIMAP:
             if args[1:] == ("DELETED",):
                 return "OK", [" ".join(u for u in box if u in self.deleted).encode()]
             return "OK", [" ".join(box).encode()]
+        if cmd == "FETCH" and args[1] == "(RFC822.SIZE)":
+            u = args[0]
+            return "OK", [f"{u} (UID {u} RFC822.SIZE {len(self.bodies.get(u, box.get(u, b'')))})".encode()]
+        if cmd == "FETCH" and args[1] == "(BODY.PEEK[])":
+            u = args[0]
+            return "OK", [(f"{u} (UID {u} BODY[] {{1}}".encode(), self.bodies.get(u, box.get(u, b""))), b")"]
         if cmd == "FETCH":
             out = []
             for u in args[0].split(","):
@@ -298,3 +305,50 @@ def test_missing_source_folder_stops(env):
     summary, ok = _run(env, fake, sources=["INBOX", "Nope"])
     assert not ok and "Nope" in summary
     assert len(fake.boxes["INBOX"]) == 6  # checked before any move
+
+
+OWN_RULES = {
+    "Investigations": {"mes_transferts": True, "mes_sujets_contient": ["to check"]},
+    "Tools": {"mes_liens": True},
+    "Social": {"domaines": ["social.example"]},
+    "_mes_adresses": {"expediteurs": ["me@home.example"]},
+}
+
+
+def test_own_mail_rules_forward_link_and_subject():
+    r = s.parse_rules(OWN_RULES)
+    assert s.is_forward("TR : Bid invite") and s.is_forward("Fwd: x") and s.is_forward("tr\u00a0: x")
+    assert not s.is_forward("Re: x")
+    assert s.decide("me@home.example", "TR : Bid invite", "", "", r, set()) == ("move", "Investigations")
+    assert s.decide("me@home.example", "site to check", "", "", r, set()) == ("move", "Investigations")
+    assert s.decide("me@home.example", "Cool tool", "", "", r, set(), True) == ("move", "Tools")
+    assert s.decide("me@home.example", "Cool tool", "", "", r, set(), False) == ("own", None)
+    # Someone else's forward is not the user's own forward.
+    assert s.decide("x@other.example", "TR : Bid invite", "", "", r, set()) == ("stay", None)
+
+
+def test_body_starts_with_link():
+    link = b"Content-Type: text/plain; charset=utf-8\r\n\r\n\u200b https://tool.example/x\r\nSent from phone"
+    assert s.body_starts_with_link(link.decode("unicode_escape").encode("utf-8"))
+    assert not s.body_starts_with_link(b"Content-Type: text/plain\r\n\r\nsecret-token-123 thanks")
+    assert not s.body_starts_with_link(b"Content-Type: text/plain\r\n\r\n")
+
+
+def test_run_files_own_forwards_and_links(tmp_path):
+    rules_path = tmp_path / "rules.json"
+    rules_path.write_text(json.dumps(OWN_RULES), encoding="utf-8")
+    inbox = {
+        "1": _hdr("Me <me@home.example>", "TR : Bid invite", "<1@x>"),
+        "2": _hdr("Me <me@home.example>", "Cool tool", "<2@x>"),
+        "3": _hdr("Me <me@home.example>", "access", "<3@x>"),
+    }
+    fake = FakeIMAP(inbox, _sent(), folders=("Investigations", "Tools", "Social"))
+    fake.bodies = {
+        "2": b"From: me@home.example\r\nContent-Type: text/plain\r\n\r\nhttps://tool.example\r\n",
+        "3": b"From: me@home.example\r\nContent-Type: text/plain\r\n\r\nsk-secret-value\r\n",
+    }
+    summary, ok = s.run_sort(account_id="a", owner="o", connect=lambda a, o: fake,
+                             state_dir=tmp_path / "st", rules_path=rules_path)
+    assert ok, summary
+    assert set(fake.boxes["Investigations"]) == {"1"} and set(fake.boxes["Tools"]) == {"2"}
+    assert set(fake.boxes["INBOX"]) == {"3"}

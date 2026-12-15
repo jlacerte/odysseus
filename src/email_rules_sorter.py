@@ -59,7 +59,13 @@ MAX_MOVES_PER_RUN = 60
 CIRCUIT_THRESHOLD = 3
 BASE_BACKOFF_SECONDS = 15 * 60
 MAX_BACKOFF_SECONDS = 6 * 60 * 60
-RULE_LIST_KEYS = ("expediteurs", "domaines", "sujet_contient")
+RULE_LIST_KEYS = ("expediteurs", "domaines", "sujet_contient", "mes_sujets_contient")
+# Rules for mail the user sent to themself (own addresses), checked instead of
+# the "own" guard: forwards (TR:/Fwd:), notes that are just a link, or a
+# subject phrase. Without one of these, own mail stays in place.
+OWN_FLAG_KEYS = ("mes_transferts", "mes_liens")
+FORWARD_PREFIXES = ("tr :", "tr:", "fwd:", "fwd :", "fw:", "fw :", "tr\u00a0:")
+MAX_LINK_CHECK_BYTES = 2 * 1024 * 1024
 HEADER_FIELDS = "FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES DATE"
 
 _MSGID_RE = re.compile(r"<[^<>\s]+>")
@@ -104,6 +110,11 @@ def parse_rules(data) -> dict:
         if not name.strip():
             raise RulesError("empty folder name")
         normalised = {k: _clean_list(rule.get(k), f"{name}.{k}") for k in RULE_LIST_KEYS}
+        for flag in OWN_FLAG_KEYS:
+            value = rule.get(flag, False)
+            if not isinstance(value, bool):
+                raise RulesError(f"{name}.{flag} must be true or false")
+            normalised[flag] = value
         folders.append((name, normalised))
     if not folders:
         raise RulesError("no folder rule found")
@@ -152,8 +163,48 @@ def message_ids(value: str) -> set[str]:
     return {m.lower() for m in _MSGID_RE.findall(value or "")}
 
 
+def is_forward(subject: str) -> bool:
+    s = (subject or "").strip().lower().replace("\u00a0", " ")
+    return any(s.startswith(p.replace("\u00a0", " ")) for p in FORWARD_PREFIXES)
+
+
+def own_folder_for(subject: str, rules: dict, starts_with_link: bool = False) -> Optional[str]:
+    """First rule for mail the user sent to themself."""
+    subject_l = (subject or "").lower()
+    forward = is_forward(subject)
+    for name, rule in rules["folders"]:
+        if rule.get("mes_transferts") and forward:
+            return name
+        if any(s in subject_l for s in rule["mes_sujets_contient"]):
+            return name
+        if rule.get("mes_liens") and starts_with_link and not forward:
+            return name
+    return None
+
+
+def needs_link_check(sender: str, subject: str, rules: dict) -> bool:
+    """True when the body decides: own, non-forward mail and a mes_liens rule."""
+    return ((sender or "").lower() in rules["own_addresses"] and not is_forward(subject)
+            and any(r.get("mes_liens") for _, r in rules["folders"]))
+
+
+def body_starts_with_link(raw: bytes) -> bool:
+    """True when the first words of the message text are a web link."""
+    from email import policy as _policy
+    try:
+        msg = message_from_bytes(raw or b"", policy=_policy.default)
+        part = msg.get_body(preferencelist=("plain", "html"))
+        text = part.get_content() if part else ""
+    except Exception:
+        return False
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = text.replace("\u200b", " ").replace("\ufeff", " ").strip()
+    first = text.split(None, 1)[0] if text else ""
+    return first.lower().startswith(("http://", "https://"))
+
+
 def decide(sender: str, subject: str, in_reply_to: str, references: str,
-           rules: dict, sent_ids: set[str]) -> tuple[str, Optional[str]]:
+           rules: dict, sent_ids: set[str], starts_with_link: bool = False) -> tuple[str, Optional[str]]:
     """Return (decision, destination). Decisions: reply, support, own, move, stay."""
     if (message_ids(in_reply_to) | message_ids(references)) & sent_ids:
         return "reply", None
@@ -162,7 +213,8 @@ def decide(sender: str, subject: str, in_reply_to: str, references: str,
     if sender in rules["support_senders"] or (domain and _domain_in(domain, rules["support_domains"])):
         return "support", None
     if sender in rules["own_addresses"]:
-        return "own", None
+        dest = own_folder_for(subject, rules, starts_with_link)
+        return ("move", dest) if dest else ("own", None)
     dest = folder_for(sender, subject, rules)
     return ("move", dest) if dest else ("stay", None)
 
@@ -254,6 +306,21 @@ def _fetch_headers(conn, uids: list[bytes], fields: str) -> dict[str, object]:
 
 def _sender(msg) -> str:
     return parseaddr(msg.get("From", ""))[1].strip().lower()
+
+
+def _starts_with_link(conn, uid: str) -> bool:
+    """Read one small message (BODY.PEEK, stays unread) to see if it is a link."""
+    status, data = conn.uid("FETCH", uid, "(RFC822.SIZE)")
+    if not _ok(status):
+        raise SortStop(f"FETCH size of UID {uid} failed")
+    m = re.search(rb"RFC822\.SIZE (\d+)", b" ".join(x if isinstance(x, bytes) else x[0] for x in data or [] if x))
+    if not m or int(m.group(1)) > MAX_LINK_CHECK_BYTES:
+        return False
+    status, data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
+    if not _ok(status):
+        raise SortStop(f"FETCH body of UID {uid} failed")
+    raw = next((x[1] for x in data or [] if isinstance(x, tuple) and len(x) > 1), b"")
+    return body_starts_with_link(raw)
 
 
 def collect_sent_ids(conn, sent_folder: Optional[str]) -> set[str]:
@@ -386,8 +453,9 @@ def run_sort(*, account_id: str, owner: str, connect: Callable, state_dir: Path,
                 for uid in sorted(headers, key=int):
                     msg = headers[uid]
                     sender, subject = _sender(msg), _decode(msg.get("Subject", ""))
+                    link = needs_link_check(sender, subject, rules) and _starts_with_link(conn, uid)
                     decision, dest = decide(sender, subject, msg.get("In-Reply-To", ""),
-                                            msg.get("References", ""), rules, sent_ids)
+                                            msg.get("References", ""), rules, sent_ids, link)
                     if decision == "move" and dest == source:
                         decision = "stay"
                     if decision != "move":
