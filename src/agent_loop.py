@@ -7812,6 +7812,47 @@ def _specialize_inspect_media_schema(
     return specialized
 
 
+def _explicitly_named_user_mcp_tools(
+    text: str,
+    mcp_tools: Sequence[Dict[str, Any]],
+    disabled_tools: Optional[Set[str]] = None,
+) -> Set[str]:
+    """Qualified names of user-added MCP tools the user named in this turn.
+
+    The compact routing heuristics only know Odysseus' own tool families, so a
+    tool from a server the operator added by hand is retrieved by RAG and then
+    silently dropped before the schemas are built. When the user names such a
+    tool (its exact tool name) or its server (its exact name, as a word), the
+    request is explicit: offer those tools. Built-in servers (email, browser,
+    memory, ...) are never added here; their own routing rules stay in charge.
+    Disabled tools stay out.
+    """
+    text = str(text or "")
+    if not text.strip():
+        return set()
+    disabled = set(disabled_tools or set())
+    from src.mcp_manager import McpManager
+
+    named: Set[str] = set()
+    for tool in mcp_tools or []:
+        server_id = str(tool.get("server_id") or "")
+        if not server_id or McpManager.is_builtin(server_id) or tool.get("is_disabled"):
+            continue
+        qualified = str(tool.get("qualified_name") or "")
+        leaf = str(tool.get("name") or "")
+        if not qualified or not leaf or qualified in disabled or leaf in disabled:
+            continue
+        if re.search(rf"(?<![\w-]){re.escape(leaf)}(?![\w-])", text):
+            named.add(qualified)
+            continue
+        server_name = str(tool.get("server_name") or "").strip()
+        if server_name and re.search(
+            rf"(?<![\w.-]){re.escape(server_name)}(?![\w-]|\.\w)", text, re.IGNORECASE
+        ):
+            named.add(qualified)
+    return named
+
+
 def _web_only_route_tools(text: str, disabled_tools: Set[str]) -> Set[str]:
     tools = set(WEB_TOOL_NAMES) | {"ask_user", "update_plan"}
     if _looks_like_youtube_tool_turn(text) and "youtube_tool" not in set(disabled_tools or set()):
@@ -24616,6 +24657,30 @@ async def stream_agent_loop(
                     route_tools,
                     text=_last_user,
                     media_inputs=_prompt_media_inputs,
+                )
+        # User-added MCP tools the user named explicitly must survive the
+        # compact routing above, which only knows Odysseus' own tool families.
+        if (
+            route_tools is not None
+            and tool_surface != "none"
+            and mcp_mgr
+            and not guide_only
+            and not (tool_policy and (tool_policy.block_all_tool_calls or tool_policy.disable_mcp))
+        ):
+            try:
+                _named_user_mcp = _explicitly_named_user_mcp_tools(
+                    _last_user,
+                    mcp_mgr.get_all_tools(_mcp_disabled_map),
+                    set(disabled_tools),
+                )
+            except Exception as exc:
+                logger.warning("[agent-intent] named user MCP tools lookup failed: %s", exc)
+                _named_user_mcp = set()
+            if _named_user_mcp - set(route_tools):
+                route_tools = set(route_tools) | _named_user_mcp
+                logger.info(
+                    "[agent-intent] explicitly named user MCP tools offered=%s",
+                    sorted(_named_user_mcp),
                 )
         prompt_route_tools = set() if tool_surface == "none" else route_tools
         clean_source = _strip_agent_injected_messages(compacted_source)
