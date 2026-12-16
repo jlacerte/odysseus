@@ -151,6 +151,15 @@ def test_mcp_liste_les_quatre_outils(env):
         "tacit_cibles_permises", "tacit_entetes", "tacit_certificat", "tacit_dns"]
 
 
+def test_mcp_outils_annonces_lecture_seule(env):
+    """Odysseus n'offre un outil MCP déclaré que s'il est annoncé non mutant."""
+    from src.mcp_manager import mcp_tool_is_readonly
+    for t in asyncio.run(ts.list_tools()):
+        assert t.annotations.readOnlyHint is True
+        assert t.annotations.destructiveHint is False
+        assert mcp_tool_is_readonly({"name": t.name, "annotations": t.annotations})
+
+
 def test_mcp_cibles_permises(env):
     res = asyncio.run(ts.call_tool("tacit_cibles_permises", {}))
     assert json.loads(res[0].text)["cibles_permises"] == ["site-a.test", "10.0.0.9"]

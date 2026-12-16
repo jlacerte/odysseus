@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import TextContent, Tool, ToolAnnotations
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -243,16 +243,24 @@ _SCHEMA_CIBLE = {
 }
 
 
+_LECTURE_SEULE = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+
+
 @server.list_tools()
 async def list_tools() -> List[Tool]:
+    # Lecture seule : Odysseus n'offre un outil MCP déclaré par l'opérateur
+    # (ODYSSEUS_LOCAL_MCP_READ_TOOLS) que s'il est annoncé non mutant.
+    # openWorldHint : les outils lisent un site (passif, liste blanche).
     tools = [Tool(name="tacit_cibles_permises",
                   description="Liste des sites que les outils Tacit ont le droit de lire "
                               "(liste blanche). À consulter avant tout autre outil.",
-                  inputSchema={"type": "object", "properties": {}})]
+                  inputSchema={"type": "object", "properties": {}},
+                  annotations=_LECTURE_SEULE)]
     for name, (_script, desc) in OUTILS.items():
         tools.append(Tool(name=name,
                           description=desc + " Lecture passive seulement ; refusé hors liste blanche.",
-                          inputSchema=_SCHEMA_CIBLE))
+                          inputSchema=_SCHEMA_CIBLE,
+                          annotations=_LECTURE_SEULE))
     return tools
 
 
