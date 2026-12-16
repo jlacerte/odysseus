@@ -98,7 +98,9 @@ from src.model_profiles import (
     tool_schema_profile,
 )
 from src.tool_execution import AgentExecutionBridge, bind_execution_bridge
-from src.agent_runtime.authority import is_internal_tool_request, request_authority_for_http
+from src.agent_runtime.authority import (
+    bind_request_authority, is_internal_tool_request, request_authority_for_http,
+)
 from src.agent_runtime.runtime_selection import uses_compact_preview_runtime
 from src.turn_contract import (
     FAMILY_TOOLS, bind_turn_contract, preserve_bound_editor_selected_tools,
@@ -3909,21 +3911,26 @@ def setup_chat_routes(
             if _corrected_browser_target:
                 _selected_tools = {'private_browser', 'web_fetch', 'web_search'}
                 _required_tools = {'private_browser'}
-            _turn_contract = resolve_turn_contract(
-                capabilities=_turn_capabilities, schemas=_contract_schemas,
-                policy=_contract_policy, required_tools=_required_tools,
-                required_capabilities=_active_turn_capabilities,
-                selected_tools=_selected_tools,
-                always_available_tools=(
-                    (FAMILY_TOOLS["documents"] if active_doc else frozenset())
-                    # A chat started from a note may always edit that note,
-                    # whatever else the request is about (the tool itself
-                    # keeps it to that note; core.note_agent_scope).
-                    | ({"manage_notes"} if note_edit_scope is not None else frozenset())
-                ),
-                warm_tools=_warm_tools,
-                message=message, history=getattr(sess, "history", []) or [],
-            )
+            # Operator-declared local MCP tools (ODYSSEUS_LOCAL_MCP_READ_TOOLS)
+            # are offered only through grants sealed in this request's
+            # authority; resolve_turn_contract reads them from the bound
+            # authority, so bind it here or those grants are never seen.
+            with bind_request_authority(_request_authority):
+                _turn_contract = resolve_turn_contract(
+                    capabilities=_turn_capabilities, schemas=_contract_schemas,
+                    policy=_contract_policy, required_tools=_required_tools,
+                    required_capabilities=_active_turn_capabilities,
+                    selected_tools=_selected_tools,
+                    always_available_tools=(
+                        (FAMILY_TOOLS["documents"] if active_doc else frozenset())
+                        # A chat started from a note may always edit that note,
+                        # whatever else the request is about (the tool itself
+                        # keeps it to that note; core.note_agent_scope).
+                        | ({"manage_notes"} if note_edit_scope is not None else frozenset())
+                    ),
+                    warm_tools=_warm_tools,
+                    message=message, history=getattr(sess, "history", []) or [],
+                )
             _request_authority = _request_authority.restrict(_contract_policy)
             # Resolution already applies user, owner, and global policy. An
             # admitted tool must not later be rejected by the stale
